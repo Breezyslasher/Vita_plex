@@ -24,6 +24,19 @@
 #include <algorithm>
 #include <random>
 
+// A client (mpv) that hangs up mid-stream, as it does on every skip of a
+// streamed song, makes the next send() raise SIGPIPE, which kills the
+// process (the PS4's CE-34878-0) before send() can return the error the
+// loops below stop on. Asked per send, and per socket where it exists. Not
+// on the PS4: its libc's MSG_NOSIGNAL is Linux's 0x4000, which the PS4's
+// FreeBSD kernel reads as MSG_NBIO (a non-blocking send, which would cut the
+// stream); platform::init ignores SIGPIPE there instead.
+#if defined(MSG_NOSIGNAL) && !defined(__PS4__)
+static constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+static constexpr int kSendFlags = 0;
+#endif
+
 namespace vitaplex {
 
 // Generate an opaque per-process token used to gate requests to the loopback
@@ -102,12 +115,12 @@ static size_t curlWriteToSocket(void* data, size_t size, size_t nmemb, void* use
                  "Connection: close\r\n"
                  "\r\n",
                  ctx->contentType.empty() ? "application/octet-stream" : ctx->contentType.c_str());
-        send(ctx->clientFd, hdr, strlen(hdr), 0);
+        send(ctx->clientFd, hdr, strlen(hdr), kSendFlags);
     }
 
     size_t sent = 0;
     while (sent < total) {
-        ssize_t n = send(ctx->clientFd, (char*)data + sent, total - sent, 0);
+        ssize_t n = send(ctx->clientFd, (char*)data + sent, total - sent, kSendFlags);
         if (n <= 0) return 0;  // Client disconnected
         sent += n;
     }
@@ -249,7 +262,7 @@ static void sendError(int fd, int code, const char* msg) {
              "Connection: close\r\n"
              "\r\n"
              "%s\n", code, msg, msg);
-    send(fd, buf, strlen(buf), 0);
+    send(fd, buf, strlen(buf), kSendFlags);
 }
 
 // ─── HttpsProxy implementation ───────────────────────────────────────────
@@ -340,6 +353,12 @@ void HttpsProxy::acceptLoop() {
             }
             continue;
         }
+#ifdef SO_NOSIGPIPE
+        {
+            int one = 1;
+            setsockopt(clientFd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+        }
+#endif
 
         // Handle each connection in a detached thread to allow
         // concurrent segment fetches during HLS playback. Routed through
@@ -501,11 +520,11 @@ void HttpsProxy::handleClient(int clientFd) {
                  "\r\n",
                  ctx.contentType.empty() ? "application/vnd.apple.mpegurl" : ctx.contentType.c_str(),
                  rewritten.size());
-        send(clientFd, hdr, strlen(hdr), 0);
+        send(clientFd, hdr, strlen(hdr), kSendFlags);
 
         size_t sent = 0;
         while (sent < rewritten.size()) {
-            ssize_t n = send(clientFd, rewritten.data() + sent, rewritten.size() - sent, 0);
+            ssize_t n = send(clientFd, rewritten.data() + sent, rewritten.size() - sent, kSendFlags);
             if (n <= 0) break;
             sent += n;
         }

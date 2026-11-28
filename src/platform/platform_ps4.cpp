@@ -19,6 +19,7 @@
 #include <chrono>
 #include <ctime>
 #include <pthread.h>
+#include <csignal>
 #include <thread>
 
 namespace {
@@ -145,6 +146,12 @@ void setDeepLinkHandler(std::function<void()>) {}
 
 bool init() {
     initPs4SysModules();
+
+    // A socket whose other end has gone (mpv hanging up on the HTTPS proxy
+    // as a streamed song is skipped, a server dropping a connection) raises
+    // SIGPIPE on the next write, and its default action ends the process:
+    // the PS4's CE-34878-0. Every writer here checks for the error instead.
+    signal(SIGPIPE, SIG_IGN);
 
     if (!::vitaplex::HttpClient::globalInit()) {
         brls::Logger::error("Failed to initialize curl");
