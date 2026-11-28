@@ -156,11 +156,17 @@ void handOverOnExit();
 // groups it (0 albums, 1 the playlist it was played from).
 void setPs4ShellMusic(bool on);
 void setPs4ShellGroup(int group);
+// VitaPlex's own update, the downloaded package (a /data path): the shell
+// installs it over VitaPlex once VitaPlex has gone, which it must at once
+// (the shell waits 3 s), and starts VitaPlex again. false when the module is
+// not running or could not be asked; then nothing was changed.
+bool ps4InstallUpdate(const std::string& pkgPath);
 #else
 inline bool ps4Available() { return false; }
 inline void handOverOnExit() {}
 inline void setPs4ShellMusic(bool) {}
 inline void setPs4ShellGroup(int) {}
+inline bool ps4InstallUpdate(const std::string&) { return false; }
 #endif
 
 }  // namespace bgaudio

@@ -195,6 +195,13 @@ void openAndTakeBack() {
     else
         brls::Logger::warning("[ps4shell] Shell Companion not running: {}", what);
 
+    // How the last update the shell installed went (ps4InstallUpdate).
+    int result = 0;
+    char why[256] = {0};
+    if (scReadUpdateResult(&result, why, sizeof(why)) == 0)
+        brls::Logger::info("[ps4shell] last update through the shell: {} ({})",
+                           result == 0 ? "installed" : "failed, " + std::to_string(result), why);
+
     ScQueueStatus st{};
     if (scReadQueueStatus(&st) != 0) return;
     const bool playing = std::strcmp(st.state, "playing") == 0;
@@ -282,6 +289,21 @@ void init(int) {
 }
 
 void setPs4ShellMusic(bool on) { g_music = on; }
+
+bool ps4InstallUpdate(const std::string& pkgPath) {
+    if (!g_open && !scPlayerRunning()) {
+        brls::Logger::warning("[ps4shell] update: Shell Companion is not running");
+        return false;
+    }
+    if (scUpdateInstallPkg(pkgPath.c_str(), 1) != 0) {
+        brls::Logger::warning("[ps4shell] update: the shell could not be asked to install {}",
+                              pkgPath);
+        return false;
+    }
+    brls::Logger::info("[ps4shell] update: the shell installs {} once VitaPlex has gone",
+                       pkgPath);
+    return true;
+}
 void setPs4ShellGroup(int group) { g_group = group == 1 ? 1 : 0; }
 
 ShellPlace takeBackNow() {
