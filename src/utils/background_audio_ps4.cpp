@@ -288,20 +288,22 @@ ShellPlace takeBackNow() {
     ShellPlace place;
     ScQueueStatus before{};
     const bool had = scReadQueueStatus(&before) == 0;
-    if (scMusicTakeBack() != 0) {
-        brls::Logger::warning("[ps4shell] take back: the shell's player could not be told");
-        return place;
-    }
-    // It stops and writes where, once more ("stopped"): up to 1.5 s.
+    // It waits up to 5 s for the player to say "stopped" (0.0.2): -1 when it
+    // did not in time (a player still waiting on the server stops once it
+    // reads the command) or there is no player. Either way, where it last
+    // said it was is the place, if it said anything.
+    const int rc = scMusicTakeBack();
     ScQueueStatus st{};
-    bool stopped = false;
-    for (int i = 0; i < 60 && !stopped; i++) {
-        usleep(25 * 1000);
-        stopped = scReadQueueStatus(&st) == 0 && std::strcmp(st.state, "stopped") == 0;
-    }
+    const bool now = scReadQueueStatus(&st) == 0;
+    const bool stopped = rc == 0 && now && std::strcmp(st.state, "stopped") == 0;
     if (!stopped) {
-        if (!had) return place;
-        st = before;   // where it last said it was
+        if (!now && !had) {
+            brls::Logger::warning("[ps4shell] take back: no answer from the shell's player");
+            return place;
+        }
+        if (!now) st = before;
+        brls::Logger::warning("[ps4shell] take back: the shell's player has not said it stopped "
+                              "(it will once it reads it); going on from where it last was");
     }
     place.play = true;
     place.index = std::max(0, st.track - g_takeBackFirst.load());
