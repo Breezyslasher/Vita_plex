@@ -61,6 +61,12 @@ constexpr const char* kOwnQueue = "/data/VitaPlex/ps4-shell-queue.txt";
 constexpr uint64_t kStaleMs = 10 * 1000;
 
 std::atomic<bool> g_open{false};
+// Whether Shell Companion may be used at all: VitaPlex can reach the files it
+// shares with the shell (/user/data) without being jailbroken. scOpen
+// jailbreaks an app that cannot and never undoes it, which moves the app's
+// root out of its sandbox: /app0 (VitaPlex's resources, its CA bundle) is
+// then gone, and VitaPlex crashed loading its next screen (CE-34878-0).
+std::atomic<bool> g_usable{false};
 std::atomic<bool> g_music{true};
 std::atomic<int> g_group{0};
 // The first song of the list taken back, in the library handed over: the
@@ -278,12 +284,20 @@ void openAndTakeBack() {
 
 }  // namespace
 
-bool ps4Available() { return true; }
+bool ps4Available() { return g_usable; }
 
 void init(int) {
     const AppSettings& s = Application::getInstance().getSettings();
     g_music = s.ps4ShellMusic;
     g_group = s.ps4ShellGroup;
+    // The same test scOpen makes before it jailbreaks: never let it.
+    if (access("/user/data", W_OK) != 0) {
+        brls::Logger::warning("[ps4shell] Shell Companion not used: /user/data cannot be "
+                              "written from VitaPlex's sandbox, and the jailbreak scOpen "
+                              "would do takes /app0 away from VitaPlex");
+        return;
+    }
+    g_usable = true;
     scInit(kTitleId, "VitaPlex");
     asyncRun([]() { openAndTakeBack(); });
 }
@@ -291,6 +305,7 @@ void init(int) {
 void setPs4ShellMusic(bool on) { g_music = on; }
 
 bool ps4InstallUpdate(const std::string& pkgPath) {
+    if (!g_usable) return false;
     if (!g_open && !scPlayerRunning()) {
         brls::Logger::warning("[ps4shell] update: Shell Companion is not running");
         return false;
@@ -308,6 +323,7 @@ void setPs4ShellGroup(int group) { g_group = group == 1 ? 1 : 0; }
 
 ShellPlace takeBackNow() {
     ShellPlace place;
+    if (!g_usable) return place;
     ScQueueStatus before{};
     const bool had = scReadQueueStatus(&before) == 0;
     // It waits up to 5 s for the player to say "stopped" (0.0.2): -1 when it
@@ -338,7 +354,7 @@ ShellPlace takeBackNow() {
 }
 
 void handOverOnExit() {
-    if (!g_music) return;
+    if (!g_usable || !g_music) return;
     MpvPlayer& player = MpvPlayer::getInstance();
     MusicQueue& queue = MusicQueue::getInstance();
     const auto& items = queue.getQueue();
