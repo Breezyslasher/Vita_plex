@@ -1147,6 +1147,16 @@ int main() {
             ${SC_PS4_DIR}/ps4/client/shell_companion.c)
         target_include_directories(${PROJECT_NAME} PRIVATE ${SC_PS4_DIR}/ps4/client)
         target_compile_definitions(${PROJECT_NAME} PRIVATE VITAPLEX_PS4_SHELL_COMPANION=1)
+        # Client 1.54 (Ps4-Alpha-0.0.3) on puts the app back in its sandbox
+        # after each call; an older one leaves it jailbroken for good.
+        file(STRINGS ${SC_PS4_DIR}/ps4/client/shell_companion.h _sc_ps4_restores
+             REGEX "scStayJailbroken")
+        if(_sc_ps4_restores)
+            target_compile_definitions(${PROJECT_NAME} PRIVATE VITAPLEX_SC_PS4_RESTORES=1)
+        else()
+            message(WARNING "Shell Companion PS4 ${_sc_ps4_version} leaves the app jailbroken: "
+                            "not used at run time (0.0.3 or later needed)")
+        endif()
         set(VITAPLEX_SC_PS4_PRX ${SC_PS4_DIR}/sc_companion.prx)
     else()
         message(STATUS "Shell Companion PS4 not fetched (scripts/fetch_shell_companion_ps4.sh): "

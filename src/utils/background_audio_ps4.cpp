@@ -67,6 +67,16 @@ std::atomic<bool> g_open{false};
 // root out of its sandbox: /app0 (VitaPlex's resources, its CA bundle) is
 // then gone, and VitaPlex crashed loading its next screen (CE-34878-0).
 std::atomic<bool> g_usable{false};
+// The client restores the sandbox after each call (Shell Companion PS4 client
+// 1.54, Ps4-Alpha-0.0.3; CMake finds scStayJailbroken in its header). While a
+// call runs, the whole app is out of the sandbox and /app0 cannot be opened,
+// so scOpen (seconds, when it loads the module) runs before VitaPlex loads
+// its first screen. An older client is not used at all.
+#ifdef VITAPLEX_SC_PS4_RESTORES
+constexpr bool kClientRestores = true;
+#else
+constexpr bool kClientRestores = false;
+#endif
 std::atomic<bool> g_music{true};
 std::atomic<int> g_group{0};
 // The first song of the list taken back, in the library handed over: the
@@ -190,8 +200,9 @@ std::vector<OwnTrack> readOwnQueue() {
     return tracks;
 }
 
-// At start, off the UI thread: the module in the shell, then the queue it may
-// be playing for VitaPlex, opened in the player where it had got to.
+// At start, before the first screen is loaded: the module in the shell, then
+// the queue it may be playing for VitaPlex, opened in the player where it had
+// got to.
 void openAndTakeBack() {
     char what[256] = {0};
     const int rc = scOpen(what, sizeof(what));
@@ -290,16 +301,21 @@ void init(int) {
     const AppSettings& s = Application::getInstance().getSettings();
     g_music = s.ps4ShellMusic;
     g_group = s.ps4ShellGroup;
-    // The same test scOpen makes before it jailbreaks: never let it.
-    if (access("/user/data", W_OK) != 0) {
-        brls::Logger::warning("[ps4shell] Shell Companion not used: /user/data cannot be "
-                              "written from VitaPlex's sandbox, and the jailbreak scOpen "
-                              "would do takes /app0 away from VitaPlex");
+    // The same test the client makes before it jailbreaks: an older client
+    // never puts the sandbox back, so it is not used then.
+    if (!kClientRestores && access("/user/data", W_OK) != 0) {
+        brls::Logger::warning("[ps4shell] Shell Companion not used: this client leaves "
+                              "VitaPlex jailbroken, which takes /app0 away (0.0.3 or later "
+                              "needed)");
         return;
     }
     g_usable = true;
     scInit(kTitleId, "VitaPlex");
-    asyncRun([]() { openAndTakeBack(); });
+    // Here, on the UI thread before Application::run pushes the first
+    // screen: nothing loads from /app0 while scOpen has the app jailbroken.
+    const uint64_t t0 = monotonicMs();
+    openAndTakeBack();
+    brls::Logger::info("[ps4shell] start-up took {} ms", monotonicMs() - t0);
 }
 
 void setPs4ShellMusic(bool on) { g_music = on; }

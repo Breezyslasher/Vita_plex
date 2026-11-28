@@ -7,7 +7,7 @@
 set -eu
 REPO=Breezyslasher/playstation-shell-companion
 DEST=${1:-third_party/shell_companion}
-FALLBACK_TAG=Ps4-Alpha-0.0.2
+FALLBACK_TAG=Ps4-Alpha-0.0.3
 TAG=${TAG:-}
 
 if [ -z "$TAG" ]; then
