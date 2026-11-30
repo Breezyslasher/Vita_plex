@@ -3145,8 +3145,11 @@ void PlayerActivity::setupVideoMediaSession() {
                 case T::Toggle:      togglePlayPause(); break;
                 case T::Next:        if (!playQueuedVideo()) playNextEpisode(); break;
                 case T::Previous: {
-                    double pos = MpvPlayer::getInstance().getPosition();
-                    seek(-(int)(pos + 1.0));   // restart current item
+                    // Restart the item: from where it is in the film, not in
+                    // a transcode that started partway.
+                    const double abs = m_transcodeBaseOffsetMs / 1000.0 +
+                                       MpvPlayer::getInstance().getPosition();
+                    seek(-(int)(abs + 1.0));
                     break;
                 }
                 case T::Stop:        if (m_isPlaying) togglePlayPause(); break;
@@ -3159,7 +3162,9 @@ void PlayerActivity::setupVideoMediaSession() {
         },
         [this, alive](long long ms) {
             if (!alive->load() || m_destroying) return;
-            double cur = MpvPlayer::getInstance().getPosition();
+            // The session's positions are the film's (publishVideoNowPlaying).
+            const double cur = m_transcodeBaseOffsetMs / 1000.0 +
+                               MpvPlayer::getInstance().getPosition();
             seek((int)((double)ms / 1000.0 - cur));   // absolute -> relative
             publishVideoNowPlaying();
         });
@@ -3208,8 +3213,11 @@ void PlayerActivity::publishVideoNowPlaying() {
     info.album  = m_osAlbum;
 #endif
     info.playing    = m_isPlaying;
-    info.positionMs = (long long)(p.getPosition() * 1000.0);
-    info.durationMs = (long long)(p.getDuration() * 1000.0);
+    // The film's own clock: a transcode starts at its offset (a resume, a
+    // seek's restart, a remux), and mpv counts from there. Android Auto read
+    // 4:20 for a film 20 minutes in, mpv's count since a restart at ~15:40.
+    info.positionMs = m_transcodeBaseOffsetMs + (long long)(p.getPosition() * 1000.0);
+    info.durationMs = (long long)knownDurationMs();
     info.hasNext    = !m_grandparentRatingKey.empty();  // episodes can skip ahead
     info.hasPrev    = false;
     nowplaying::update(info);
