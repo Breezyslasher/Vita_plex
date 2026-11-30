@@ -510,6 +510,9 @@ private:
     std::chrono::steady_clock::time_point m_lastSeekAt{};
     std::chrono::steady_clock::time_point m_lastClockRecover{};
     int m_clockRecoverAttempts = 0;
+    // The video size picture-in-picture was last given (updateProgress).
+    int m_pipAspectW = 0;
+    int m_pipAspectH = 0;
     // A direct play that keeps the player jumping about the file (a badly
     // interleaved MP4: each track one block): counted over 10 s windows, and
     // played as a remux instead, once per item.

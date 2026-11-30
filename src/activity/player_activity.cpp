@@ -2283,6 +2283,16 @@ void PlayerActivity::updateProgress() {
         if (osp.isInitialized() && (osp.isPlaying() || osp.isPaused())) {
             if (!m_videoOsActive) setupVideoMediaSession();
             else                  publishVideoNowPlaying();
+            // Picture-in-picture in the film's own shape (its display size,
+            // anamorphic pixels included), once known and whenever it changes:
+            // it was always 16:9, so a 2.4:1 film had bars in the window.
+            const MpvPlaybackInfo& vi = osp.getPlaybackInfo();
+            if (vi.displayWidth > 0 && vi.displayHeight > 0 &&
+                (vi.displayWidth != m_pipAspectW || vi.displayHeight != m_pipAspectH)) {
+                m_pipAspectW = vi.displayWidth;
+                m_pipAspectH = vi.displayHeight;
+                pip::setVideoPlaybackState(true, m_pipAspectW, m_pipAspectH);
+            }
         }
     }
 

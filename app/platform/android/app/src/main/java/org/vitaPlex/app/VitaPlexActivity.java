@@ -84,8 +84,9 @@ public class VitaPlexActivity extends SDLActivity
     public static void setVideoPlaybackState(boolean playing, int aspectNum, int aspectDen) {
         sVideoPlaying = playing;
         if (aspectNum > 0 && aspectDen > 0) {
-            sVideoAspectNum = aspectNum;
-            sVideoAspectDen = aspectDen;
+            Rational r = pipAspect(aspectNum, aspectDen);
+            sVideoAspectNum = r.getNumerator();
+            sVideoAspectDen = r.getDenominator();
         }
         // Keep the window's PiP params current while playing. From API 31 the
         // system can enter PiP itself on a gesture-nav swipe, but only if the
@@ -100,6 +101,20 @@ public class VitaPlexActivity extends SDLActivity
                 });
             }
         }
+    }
+
+    /**
+     * A video's size as a picture-in-picture ratio Android takes: within
+     * [0.4184, 2.39] (the Builder throws outside it), clamped to the nearest
+     * end. Out of range it used to become 16:9, so a 1280x530 film (2.415:1)
+     * got a 16:9 window with wide bars; clamped, it gets 2.39:1 and a sliver.
+     */
+    static Rational pipAspect(int num, int den) {
+        if (num <= 0 || den <= 0) return new Rational(16, 9);
+        float ratio = (float) num / (float) den;
+        if (ratio > 2.39f) return new Rational(239, 100);
+        if (ratio < 0.4184f) return new Rational(4184, 10000);
+        return new Rational(num, den);
     }
 
     @Override
@@ -679,21 +694,9 @@ public class VitaPlexActivity extends SDLActivity
 
             // Clamp aspect ratio to Android's accepted [0.4184, 2.39]
             // range to avoid IllegalArgumentException from the Builder.
-            final int safeNum;
-            final int safeDen;
-            if (aspectNum <= 0 || aspectDen <= 0) {
-                safeNum = 16;
-                safeDen = 9;
-            } else {
-                float ratio = (float) aspectNum / (float) aspectDen;
-                if (ratio < 0.4184f || ratio > 2.39f) {
-                    safeNum = 16;
-                    safeDen = 9;
-                } else {
-                    safeNum = aspectNum;
-                    safeDen = aspectDen;
-                }
-            }
+            final Rational safe = pipAspect(aspectNum, aspectDen);
+            final int safeNum = safe.getNumerator();
+            final int safeDen = safe.getDenominator();
 
             activity.runOnUiThread(new Runnable() {
                 @Override
