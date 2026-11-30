@@ -614,19 +614,25 @@ bool MpvPlayer::init() {
         mpv_set_option_string(m_mpv, "cache", "no");
     }
 #elif defined(__ANDROID__)
-    // Android/Android TV: larger buffers to prevent stutter from network jitter
+    // Android/Android TV: larger buffers to prevent stutter from network jitter.
+    // A minute ahead: a skip in a transcode seeks in place only within what
+    // is fetched (PlayerActivity::commitTranscodeSeek), else the transcode
+    // restarts, which takes seconds; with 10 s every 10 s skip restarted it.
     mpv_set_option_string(m_mpv, "cache", "yes");
-    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "32MiB");
+    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "64MiB");
     mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
-    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "10");
-    mpv_set_option_string(m_mpv, "cache-secs", "10");
+    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "60");
+    mpv_set_option_string(m_mpv, "cache-secs", "60");
 #elif defined(__PS4__)
-    // PS4: larger buffers for smooth streaming
+    // PS4: larger buffers for smooth streaming.
+    // A minute ahead: a skip in a transcode seeks in place only within what
+    // is fetched (PlayerActivity::commitTranscodeSeek), else the transcode
+    // restarts, which takes seconds; with 10 s every 10 s skip restarted it.
     mpv_set_option_string(m_mpv, "cache", "yes");
-    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "32MiB");
+    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "64MiB");
     mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
-    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "10");
-    mpv_set_option_string(m_mpv, "cache-secs", "10");
+    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "60");
+    mpv_set_option_string(m_mpv, "cache-secs", "60");
 #else
     mpv_set_option_string(m_mpv, "cache", "yes");
     mpv_set_option_string(m_mpv, "demuxer-max-bytes", "4MiB");
