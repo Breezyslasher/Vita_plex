@@ -4844,7 +4844,13 @@ void PlayerActivity::commitTranscodeSeek() {
     // Android player's clock to 95333 s (the HLS demuxer's timestamps
     // wrapped: "m3u8 list sequence may have been wrapped") 57 s into a film.
     const double aheadMs = player.getCacheAhead() * 1000.0;
+#ifdef __vita__
+    // The Vita plays video with mpv's cache off (memory): nothing is held
+    // ahead, so this would restart every skip; it keeps the 60 s rule only.
+    const bool pastFetched = false;
+#else
     const bool pastFetched = target > curAbs && (target - curAbs) > aheadMs - 1000.0;
+#endif
     bool mustRestart = (target < baseMs) ||
                        ((target - curAbs) > kLocalForwardMaxMs) || pastFetched;
     m_lastSeekTargetMs = target;

@@ -633,10 +633,22 @@ bool MpvPlayer::init() {
     mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
     mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "60");
     mpv_set_option_string(m_mpv, "cache-secs", "60");
-#else
+#elif defined(__SWITCH__)
+    // Switch: a minute ahead too (see Android), in less memory: a homebrew
+    // running as an applet has a few hundred MB in all.
     mpv_set_option_string(m_mpv, "cache", "yes");
-    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "4MiB");
-    mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "2MiB");
+    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "32MiB");
+    mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "8MiB");
+    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "60");
+    mpv_set_option_string(m_mpv, "cache-secs", "60");
+#else
+    // Desktop: a minute ahead (see Android). 4 MiB held only a few seconds
+    // of a transcode, so every skip restarted it.
+    mpv_set_option_string(m_mpv, "cache", "yes");
+    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "64MiB");
+    mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
+    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "60");
+    mpv_set_option_string(m_mpv, "cache-secs", "60");
 #endif
 
     // Resume a dropped HTTP connection instead of reporting end-of-stream.
