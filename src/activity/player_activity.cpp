@@ -2599,6 +2599,35 @@ void PlayerActivity::updateProgress() {
         }
     }
 
+    // A transcode's clock gone wrong: restarted where it should be.
+    if (duration > 0 && !m_directPlay && !m_isLocalFile && !m_isDirectFile && !m_isQueueMode &&
+        !SyncLoungeSession::instance().isConnected() && (player.isPlaying() || player.isPaused())) {
+        const double absMs = m_transcodeBaseOffsetMs + position * 1000.0;
+        const double realDurMs = m_mediaDurationMs > 0 ? (double)m_mediaDurationMs
+                                                       : m_transcodeBaseOffsetMs + duration * 1000.0;
+        if (position >= 0.0 && absMs <= realDurMs + 30000.0) {
+            m_lastSaneAbsMs = absMs;
+            m_clockRecoverAttempts = 0;
+        } else {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - m_lastClockRecover > std::chrono::seconds(8) && m_clockRecoverAttempts < 3) {
+                m_lastClockRecover = now;
+                m_clockRecoverAttempts++;
+                const bool seekRecent = m_lastSeekTargetMs >= 0.0 &&
+                                        now - m_lastSeekAt < std::chrono::seconds(30);
+                const double at = seekRecent ? m_lastSeekTargetMs
+                                  : m_lastSaneAbsMs >= 0.0 ? m_lastSaneAbsMs
+                                                           : (double)m_transcodeBaseOffsetMs;
+                brls::Logger::warning("Player: the stream's clock reads {} s of a {} s film; "
+                                      "restarting the transcode at {} ms (attempt {}/3)",
+                                      (long)(absMs / 1000.0), (long)(realDurMs / 1000.0),
+                                      (long)at, m_clockRecoverAttempts);
+                player.showOSD("Seeking…", 1.5);
+                restartTranscodeAtMs((int)at);
+            }
+        }
+    }
+
     // ─── SyncLounge: the host broadcasts, followers mirror its content and transport ───
     if (duration > 0 && SyncLoungeSession::instance().isConnected()) {
         SyncLoungeSession& sl = SyncLoungeSession::instance();
@@ -4810,8 +4839,18 @@ void PlayerActivity::commitTranscodeSeek() {
 
     // The m3u8 covers [baseMs, total], so only a jump before its start or far past the play head is worth a restart.
     static constexpr double kLocalForwardMaxMs = 60000.0;  // 60 s; tune to taste
+    // Forward past what mpv has fetched is a restart too: the server may not
+    // have made that segment yet, and seeking into it in place sent an
+    // Android player's clock to 95333 s (the HLS demuxer's timestamps
+    // wrapped: "m3u8 list sequence may have been wrapped") 57 s into a film.
+    const double aheadMs = player.getCacheAhead() * 1000.0;
+    const bool pastFetched = target > curAbs && (target - curAbs) > aheadMs - 1000.0;
     bool mustRestart = (target < baseMs) ||
-                       ((target - curAbs) > kLocalForwardMaxMs);
+                       ((target - curAbs) > kLocalForwardMaxMs) || pastFetched;
+    m_lastSeekTargetMs = target;
+    m_lastSeekAt = std::chrono::steady_clock::now();
+    brls::Logger::info("Player: seek to {} ms from {} ms ({} ms fetched ahead): {}", (long)target,
+                       (long)curAbs, (long)aheadMs, mustRestart ? "restart the transcode" : "in place");
 
     if (!mustRestart) {
         player.seekTo(std::max(0.0, (target - baseMs) / 1000.0));

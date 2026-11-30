@@ -502,6 +502,14 @@ private:
     // Seek debounce: each input rewinds it, and one seek commits ~350ms after the last. Target < 0 means none pending.
     brls::Timer m_seekCommitTimer;
     double m_seekTargetMs = -1.0;
+    // A transcode whose clock went wrong (a seek past what was fetched: the
+    // HLS demuxer's timestamps wrapped, and an Android log read 95333 s):
+    // restarted at the last committed seek, or else the last sane place.
+    double m_lastSaneAbsMs = -1.0;
+    double m_lastSeekTargetMs = -1.0;
+    std::chrono::steady_clock::time_point m_lastSeekAt{};
+    std::chrono::steady_clock::time_point m_lastClockRecover{};
+    int m_clockRecoverAttempts = 0;
     int m_timelineCounter = 0;           // Seconds since last timeline report
     std::string m_lastTimelineState;     // Last reported state to detect changes
 

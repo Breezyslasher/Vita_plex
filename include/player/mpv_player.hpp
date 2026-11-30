@@ -193,6 +193,9 @@ public:
     // Info
     double getPosition() const;
     double getDuration() const;
+    // Seconds of the stream the demuxer holds ahead of the play head
+    // (demuxer-cache-duration); 0 when not known.
+    double getCacheAhead() const;
     double getPercentPosition() const;
     // Whether mpv can seek within what is currently loaded. A Plex music
     // transcode is generated on the fly and served without a length or range

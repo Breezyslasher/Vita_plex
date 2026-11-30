@@ -1635,6 +1635,14 @@ bool MpvPlayer::isSeekable() const {
     return flag != 0;
 }
 
+double MpvPlayer::getCacheAhead() const {
+    if (!m_mpv) return 0.0;
+    double ahead = 0.0;
+    CallNote note(this, "getCacheAhead");
+    if (mpv_get_property(m_mpv, "demuxer-cache-duration", MPV_FORMAT_DOUBLE, &ahead) < 0) return 0.0;
+    return ahead > 0.0 ? ahead : 0.0;
+}
+
 double MpvPlayer::getDuration() const {
     if (!m_mpv) return 0.0;
 
