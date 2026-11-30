@@ -2470,6 +2470,9 @@ void PlayerActivity::updateProgress() {
         return;
     }
 
+    // A direct play jumping about its file: played as a remux instead.
+    if (remuxIfJumping()) return;
+
     // Skip UI updates while MPV is still loading - be gentle on Vita's limited hardware
     if (player.isLoading()) {
         return;
@@ -4705,6 +4708,50 @@ double PlayerActivity::knownDurationMs() const {
     return d > 0.0 ? (m_transcodeBaseOffsetMs + d * 1000.0) : 0.0;
 }
 
+// A direct play whose file keeps the player jumping about it: an Android log
+// of a 5 GB MP4 with each track stored as one block (the audio at 18 MB, the
+// video at 605 MB, at 19:55) had ffmpeg request one, then the other, over
+// and over ("stream level seek", ~0.4 s each, 2 to 3 a second): 12 s to
+// open, 72 s to start after the resume, the audio running dry every 20 s. A
+// file opening jumps a few times, a seek once or twice; 20 in 10 s is this.
+// The server's remux (a transcode that copies the streams) interleaves them.
+bool PlayerActivity::remuxIfJumping() {
+    if (!m_directPlay || m_isLocalFile || m_isDirectFile || m_isQueueMode || m_mediaKey.empty() ||
+        PlexClient::getInstance().noDirectPlay(m_mediaKey))
+        return false;
+    MpvPlayer& player = MpvPlayer::getInstance();
+    const auto now = std::chrono::steady_clock::now();
+    const int jumps = player.streamJumps();
+    if (m_jumpWindowAt == std::chrono::steady_clock::time_point{} || jumps < m_jumpWindowCount) {
+        m_jumpWindowAt = now;
+        m_jumpWindowCount = jumps;
+        return false;
+    }
+    if (now - m_jumpWindowAt < std::chrono::seconds(10)) return false;
+    const int inWindow = jumps - m_jumpWindowCount;
+    m_jumpWindowAt = now;
+    m_jumpWindowCount = jumps;
+    if (inWindow < 20) return false;
+
+    double atSec = m_pendingSeek > 0.0 ? m_pendingSeek : player.getPosition();
+    if (atSec < 0.0) atSec = 0.0;
+    const int offsetMs = (int)(atSec * 1000.0);
+    brls::Logger::warning("PlayerActivity: the file jumped {} times in 10 s played as it is "
+                          "(its tracks are far apart in it); playing it as the server's remux "
+                          "from {} ms", inWindow, offsetMs);
+    PlexClient& client = PlexClient::getInstance();
+    client.setNoDirectPlay(m_mediaKey);
+    std::string url;
+    if (!client.getTranscodeUrl(m_mediaKey, url, offsetMs)) {
+        brls::Logger::warning("PlayerActivity: no remux to be had; it plays on as it is");
+        return false;
+    }
+    m_pendingSeek = 0.0;
+    player.showOSD("Buffering…", 1.5);
+    loadServerStream(url, offsetMs);
+    return true;
+}
+
 bool PlayerActivity::restartTranscodeAtMs(int offsetMs) {
     // Restart the transcode at offsetMs: for far seeks, and to escape a corrupt stream an mpv-local seek cannot leave.
     double total = knownDurationMs();
@@ -4794,6 +4841,7 @@ bool PlayerActivity::retryFailedStream() {
 
 void PlayerActivity::loadServerStream(const std::string& url, int offsetMs) {
     m_directPlay = url.find("/transcode/universal/start") == std::string::npos;
+    m_jumpWindowAt = {};   // remuxIfJumping counts this file afresh
     m_subsAligned = false;
     if (m_directPlay) {
         m_transcodeBaseOffsetMs = 0;

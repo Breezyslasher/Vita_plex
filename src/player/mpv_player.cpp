@@ -1842,6 +1842,9 @@ void MpvPlayer::eventMainLoop() {
                     // An HLS segment given up on (see segmentsFailed()).
                     if (text.find("failed too many times, skipping") != std::string::npos)
                         m_segmentsFailed.fetch_add(1);
+                    // A jump in a file played as it is (see streamJumps()).
+                    if (text.find("stream level seek") != std::string::npos)
+                        m_streamJumps.fetch_add(1);
                     if (msg->log_level <= MPV_LOG_LEVEL_ERROR) {
                         brls::Logger::error("mpv {}: {}", msg->prefix, text);
                     } else if (msg->log_level <= MPV_LOG_LEVEL_WARN) {
@@ -1874,6 +1877,7 @@ void MpvPlayer::eventMainLoop() {
             case MPV_EVENT_START_FILE:
                 brls::Logger::debug("MpvPlayer: EVENT_START_FILE");
                 m_segmentsFailed.store(0);
+                m_streamJumps.store(0);
                 setState(MpvPlayerState::LOADING);
                 break;
 

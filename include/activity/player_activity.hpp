@@ -510,6 +510,12 @@ private:
     std::chrono::steady_clock::time_point m_lastSeekAt{};
     std::chrono::steady_clock::time_point m_lastClockRecover{};
     int m_clockRecoverAttempts = 0;
+    // A direct play that keeps the player jumping about the file (a badly
+    // interleaved MP4: each track one block): counted over 10 s windows, and
+    // played as a remux instead, once per item.
+    std::chrono::steady_clock::time_point m_jumpWindowAt{};
+    int m_jumpWindowCount = 0;
+    bool remuxIfJumping();
     int m_timelineCounter = 0;           // Seconds since last timeline report
     std::string m_lastTimelineState;     // Last reported state to detect changes
 

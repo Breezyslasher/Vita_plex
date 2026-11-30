@@ -4025,7 +4025,7 @@ bool PlexClient::resolveTranscodeUrl(const std::string& ratingKey, std::string& 
 #endif
     if (noDirectPlay && !settings.forceTranscode) {
         queryParams += "&directPlay=0&directStream=1";
-    } else if (settings.directPlay && !settings.forceTranscode) {
+    } else if (settings.directPlay && !settings.forceTranscode && !this->noDirectPlay(ratingKey)) {
         queryParams += "&directPlay=1&directStream=1";
     } else if (settings.forceTranscode) {
         queryParams += "&directPlay=0&directStream=0";
@@ -4233,7 +4233,7 @@ bool PlexClient::resolveTranscodeUrl(const std::string& ratingKey, std::string& 
     // playable simply would not start, which is what "music works on one device
     // and not another" turns out to be: the same code, a different decision.
     // The constrained ports opt out earlier by never asking for direct play.
-    if (settings.directPlay && !settings.forceTranscode &&
+    if (settings.directPlay && !settings.forceTranscode && !this->noDirectPlay(ratingKey) &&
         decisionResp.statusCode == 200 &&
         (decisionResp.body.find("\"decision\":\"directplay\"") != std::string::npos ||
          decisionResp.body.find("Direct play OK") != std::string::npos)) {

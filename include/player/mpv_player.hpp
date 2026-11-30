@@ -189,6 +189,10 @@ public:
     // one, still "loading", for as long as the film's segment list lasts (70 s
     // in a log) before it reports the failure.
     int segmentsFailed() const { return m_segmentsFailed.load(); }
+    // ffmpeg's "stream level seek" lines since the file started: each a new
+    // HTTP request into a file played as it is. A badly interleaved file (each
+    // track one block) makes several a second, for as long as it plays.
+    int streamJumps() const { return m_streamJumps.load(); }
 
     // Info
     double getPosition() const;
@@ -318,6 +322,7 @@ private:
     std::atomic<uint32_t> m_errorSerial{0};     // see errorSerial()
     MpvPlaybackInfo m_playbackInfo;
     std::atomic<int> m_segmentsFailed{0};
+    std::atomic<int> m_streamJumps{0};
     std::string m_errorMessage;
     std::string m_currentUrl;
     // Server-reported length of the loaded track, milliseconds; 0 when unknown. See loadUrl().

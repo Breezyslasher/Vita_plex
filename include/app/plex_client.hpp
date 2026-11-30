@@ -7,6 +7,7 @@
 
 #include <string>
 #include <map>
+#include <set>
 #include <string_view>
 #include <vector>
 #include <functional>
@@ -764,11 +765,17 @@ public:
     // audio re-encoded, 2 the video too. Kept per item for the session.
     int streamFallback(const std::string& ratingKey) const;
     void setStreamFallback(const std::string& ratingKey, int level);
+    // An item not to direct play this session (played as it is it kept the
+    // player jumping about the file): asked for as a transcode, which copies
+    // what it can (a remux).
+    bool noDirectPlay(const std::string& ratingKey) const { return m_noDirectPlay.count(ratingKey) > 0; }
+    void setNoDirectPlay(const std::string& ratingKey) { m_noDirectPlay.insert(ratingKey); }
 
 private:
     bool m_playerShowsSubtitle = false;
     bool m_lastTranscodeBurnsSubtitle = false;
     std::map<std::string, int> m_streamFallback;   // streamFallback()
+    std::set<std::string> m_noDirectPlay;          // noDirectPlay()
 
     PlexClient() = default;
     ~PlexClient() = default;
