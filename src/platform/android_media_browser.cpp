@@ -1064,6 +1064,25 @@ double titleLikeness(const std::string& spoken, const std::string& title) {
     return sum / (double)std::max(said.size(), real.size());
 }
 
+// How alike two phrases are as wholes, 0 to 1: letters to change over the
+// longer, case and punctuation set aside (matchKey). "caleb house" is 0.64
+// like "caleb hyles" and 0.55 like "empty house".
+double phraseLikeness(const std::string& a, const std::string& b) {
+    return wordLikeness(matchKey(a), matchKey(b));
+}
+
+// The words said are an artist's name misheard: as many words, the first the
+// same, each other one starting with the same letter ("caleb house" for
+// "caleb hyles", "taylor swiss" for "taylor swift"). Spelling alone can't
+// tell "house" from "hyles" (0.2 alike); this lines the words up instead.
+bool soundsLikeName(const std::string& said, const std::string& name) {
+    const std::vector<std::string> s = wordsOf(matchKey(said)), n = wordsOf(matchKey(name));
+    if (s.size() < 2 || s.size() != n.size() || s[0] != n[0]) return false;
+    for (size_t i = 1; i < s.size(); i++)
+        if (s[i].empty() || n[i].empty() || s[i][0] != n[i][0]) return false;
+    return true;
+}
+
 // The artist's song that the spoken title sounds most like, for when the
 // title was misheard ("The World's Constitution" for "The World's
 // Continuation"). artistId is an artistsongs/<section>/<artist> id.
@@ -1163,6 +1182,31 @@ std::string resolveSpokenFields(PlexClient& client, const SpokenFields& f,
     // A song, said or taken to be one.
     if (!f.title.empty()) {
         id = searchWithSpellings(client, f.title, f.artist + " " + f.album, "track");
+        // An artist's name taken for a song's: "Caleb house" (Caleb Hyles,
+        // misheard) came as a song titled "Caleb house", and Plex's search
+        // found "Empty House" by Caleb Hyles ("caleb" in the artist,
+        // "house" in the title), which played. When no artist was given and
+        // the words are the song's artist's name, near (0.7, 0.1 above the
+        // title) or misheard word for word (soundsLikeName) and still more
+        // like it than the title, the artist plays.
+        if (startsWith(id, "track/") && f.artist.empty()) {
+            MediaItem t;
+            if (client.fetchMediaDetails(id.substr(6), t) && !t.grandparentTitle.empty()) {
+                const double asArtist = phraseLikeness(f.title, t.grandparentTitle);
+                const double asTitle = phraseLikeness(f.title, t.title);
+                if ((asArtist >= 0.7 && asArtist >= asTitle + 0.1) ||
+                    (soundsLikeName(f.title, t.grandparentTitle) && asArtist > asTitle)) {
+                    const std::string artist = findArtistSongs(client, t.grandparentTitle);
+                    if (!artist.empty()) {
+                        brls::Logger::info("MediaBrowser: \"{}\" sounds like the artist {} "
+                                           "({:.2f}) more than the song \"{}\" ({:.2f}): "
+                                           "the artist", f.title, t.grandparentTitle,
+                                           asArtist, t.title, asTitle);
+                        return artist;
+                    }
+                }
+            }
+        }
         if (!id.empty()) return id;
         if (!f.artist.empty()) {
             const std::string artist = findArtistSongs(client, f.artist);
