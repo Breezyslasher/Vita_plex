@@ -24,6 +24,10 @@
 #include <GLFW/glfw3.h>
 #include <unistd.h>
 
+#if defined(__linux__)
+#include <linux/input-event-codes.h>
+#endif
+
 namespace brls
 {
 
@@ -83,6 +87,7 @@ static void glfwJoystickCallback(int jid, int event)
     Application::setActiveEvent(true);
 }
 
+#ifdef GLFW_TOUCH
 #define GLFW_STICKY 4
 static RawTouchState touchState = { 0, 0, { 0, 0 } };
 static int touchStateStatus = GLFW_RELEASE;
@@ -107,11 +112,7 @@ static inline int getTouchState()
 
 static void glfwTouchCallback(GLFWwindow* window, int touch, int action, double xpos, double ypos)
 {
-#if defined(BOREALIS_USE_D3D11)
     float scaleFactor = 1.0f / Application::windowScale;
-#else
-    double scaleFactor = Application::getPlatform()->getVideoContext()->getScaleFactor() / Application::windowScale;
-#endif
     touchState.fingerId   = 0;
     touchState.pressed    = action != GLFW_RELEASE;
     touchState.position.x = (float)(xpos * scaleFactor);
@@ -120,6 +121,7 @@ static void glfwTouchCallback(GLFWwindow* window, int touch, int action, double 
     touchUpdate          |= touchState.pressed;
     Application::setActiveEvent(true);
 }
+#endif
 
 // VitaPlex: media keys reach GLFW as GLFW_KEY_UNKNOWN carrying only a platform
 // scancode, so without this every one of them is indistinguishable by the time
@@ -153,6 +155,7 @@ static int vitaplexMediaKeyFromScancode(int scancode)
         case 166: return 401;   // KEY_STOPCD
         case 163: return 402;   // KEY_NEXTSONG
         case 165: return 403;   // KEY_PREVIOUSSONG
+        case 158: return BRLS_KBD_KEY_BACK;  // KEY_BACK, a remote's Back (borealis 77e1cc07)
         default: return 0;
     }
 #elif defined(_WIN32)
@@ -163,6 +166,7 @@ static int vitaplexMediaKeyFromScancode(int scancode)
         case 0x124: return 401;  // Media Stop
         case 0x119: return 402;  // Media Next Track
         case 0x110: return 403;  // Media Prev Track
+        case 0x16A: return BRLS_KBD_KEY_BACK;  // Browser Back, a remote's Back (borealis 77e1cc07)
         default: return 0;
     }
 #else
@@ -187,6 +191,7 @@ void GLFWInputManager::keyboardCallback(GLFWwindow* window, int key, int scancod
     state.key            = (BrlsKeyboardScancode)reportedKey;
     state.mods           = mods;
     state.pressed        = action != GLFW_RELEASE;
+    self->setExtraKeyState(state.key, state.pressed);
     const char* key_name = glfwGetKeyName(key, scancode);
     if (key_name != NULL)
         Logger::debug("Key: {} / Code: {} / Action: {}", key_name, key, action);
@@ -255,11 +260,13 @@ GLFWInputManager::GLFWInputManager(GLFWwindow* window)
     glfwSetScrollCallback(window, scrollCallback);
     glfwSetCursorPosCallback(window, cursorCallback);
     glfwSetKeyCallback(window, keyboardCallback);
+#ifdef GLFW_TOUCH
     if (glfwTouchInputSupported())
     {
         glfwSetInputMode(window, GLFW_TOUCH, GLFW_TRUE);
         glfwSetTouchCallback(window, glfwTouchCallback);
     }
+#endif
 
     for (int i = 0; i < GAMEPADS_MAX; i++)
     {
@@ -304,7 +311,11 @@ void GLFWInputManager::updateUnifiedControllerState(ControllerState* state)
         state->axes[i] = 0;
 
     if (!glfwGetWindowAttrib(window, GLFW_FOCUSED))
+    {
+        // Drop held extra keys, no release arrives while unfocused
+        extraKeyState = 0;
         return;
+    }
 
     for (int i = 0; i < GAMEPADS_MAX; i++)
     {
@@ -330,15 +341,24 @@ void GLFWInputManager::updateUnifiedControllerState(ControllerState* state)
         state->buttons[BUTTON_B] |= glfwGetKey(this->window, GLFW_KEY_KP_ENTER) != 0;
         state->buttons[BUTTON_B] |= glfwGetKey(this->window, GLFW_KEY_ENTER) != 0;
         state->buttons[BUTTON_A] |= glfwGetKey(this->window, GLFW_KEY_ESCAPE) != 0;
+        state->buttons[BUTTON_A] |= getKeyboardKeyState(BRLS_KBD_KEY_BACK);
         state->buttons[BUTTON_A] |= glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
     } else {
         state->buttons[BUTTON_A] |= glfwGetKey(this->window, GLFW_KEY_KP_ENTER) != 0;
         state->buttons[BUTTON_A] |= glfwGetKey(this->window, GLFW_KEY_ENTER) != 0;
         state->buttons[BUTTON_B] |= glfwGetKey(this->window, GLFW_KEY_ESCAPE) != 0;
+        state->buttons[BUTTON_B] |= getKeyboardKeyState(BRLS_KBD_KEY_BACK);
         state->buttons[BUTTON_B] |= glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
     }
     state->buttons[BUTTON_X] |= (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS);
     state->buttons[BUTTON_X] |= glfwGetKey(this->window, GLFW_KEY_X) != 0;
+    // borealis 77e1cc07: a keyboard's or remote's Menu key opens the options,
+    // PgUp/PgDn are a remote's page keys. Its Play/Pause -> START and
+    // Prev/Next -> LB/RB are left out: the player acts on the media keys
+    // itself (include/utils/media_keys.hpp), so each would act twice.
+    state->buttons[BUTTON_X] |= glfwGetKey(this->window, GLFW_KEY_MENU) != 0;
+    state->buttons[BUTTON_LT] |= glfwGetKey(this->window, GLFW_KEY_PAGE_UP) != 0;
+    state->buttons[BUTTON_RT] |= glfwGetKey(this->window, GLFW_KEY_PAGE_DOWN) != 0;
     state->buttons[BUTTON_Y] |= glfwGetKey(this->window, GLFW_KEY_F) != 0;
     state->buttons[BUTTON_START] |= glfwGetKey(this->window, GLFW_KEY_F1) != 0;
     state->buttons[BUTTON_BACK] |= glfwGetKey(this->window, GLFW_KEY_F2) != 0;
@@ -385,15 +405,41 @@ void GLFWInputManager::updateControllerState(ControllerState* state, int control
 
 bool GLFWInputManager::getKeyboardKeyState(BrlsKeyboardScancode key)
 {
+    // Extra keys cannot be queried with glfwGetKey
+    if (key >= BRLS_KBD_KEY_BACK && key < BRLS_KBD_KEY_LAST)
+        return getExtraKeyState(key);
+
     return glfwGetKey(this->window, key);
+}
+
+void GLFWInputManager::setExtraKeyState(BrlsKeyboardScancode key, bool pressed)
+{
+    if (key < BRLS_KBD_KEY_BACK || key >= BRLS_KBD_KEY_LAST)
+        return;
+
+    const uint64_t bit = 1ull << (key - BRLS_KBD_KEY_BACK);
+    if (pressed)
+        this->extraKeyState |= bit;
+    else
+        this->extraKeyState &= ~bit;
+}
+
+bool GLFWInputManager::getExtraKeyState(BrlsKeyboardScancode key) const
+{
+    if (key < BRLS_KBD_KEY_BACK || key >= BRLS_KBD_KEY_LAST)
+        return false;
+
+    return (this->extraKeyState >> (key - BRLS_KBD_KEY_BACK)) & 1ull;
 }
 
 void GLFWInputManager::updateTouchStates(std::vector<RawTouchState>* states)
 {
+#ifdef GLFW_TOUCH
     if (getTouchState()) {
         touchState.pressed = true;
         states->push_back(touchState);
     }
+#endif
 }
 
 void GLFWInputManager::updateMouseStates(RawMouseState* state)
@@ -405,15 +451,8 @@ void GLFWInputManager::updateMouseStates(RawMouseState* state)
     state->middleButton = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
     state->rightButton  = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
 
-#if defined(BOREALIS_USE_METAL) || defined(BOREALIS_USE_D3D11)
-    // 使用 metal, d3d11 的 cocoa 窗口鼠标事件不需要进行 dpi 缩放。
     state->position.x = x / Application::windowScale;
     state->position.y = y / Application::windowScale;
-#else
-    double scaleFactor = brls::Application::getPlatform()->getVideoContext()->getScaleFactor();
-    state->position.x  = x * scaleFactor / Application::windowScale;
-    state->position.y  = y * scaleFactor / Application::windowScale;
-#endif
     state->offset = pointerOffset;
     state->scroll = scrollOffset;
 }

@@ -326,8 +326,10 @@ static Time frameLap()
 
 bool Application::internalMainLoop()
 {
+    Time currentTime = getCPUTimeUsec();
+    Application::frameDeltaTime = Application::frameStartTime == 0 ? 0 : currentTime - Application::frameStartTime;
+    Application::frameStartTime = currentTime;
     Application::updateFPS();
-    Application::frameStartTime = getCPUTimeUsec();
     Application::setActiveEvent(false);
 
     g_timeFrame = (bool)frameTimingsCallback;
@@ -441,21 +443,23 @@ bool Application::internalMainLoop()
     g_frameTimings.runLoop = frameLap();
 
     // Free views deletion pool.
-    // A view deletion might inserts other views to deletionPool
-    std::deque<View*> undeletedViews;
-    for (auto view : Application::deletionPool)
+    // Destructors can enqueue children. Process this frame's original entries
+    // without holding iterators across deletion; new entries wait until next frame.
+    // (borealis 77e1cc07; timedDelete is VitaPlex's frame profiler.)
+    for (size_t pending = Application::deletionPool.size(); pending > 0; --pending)
     {
+        auto* view = Application::deletionPool.front();
+        Application::deletionPool.pop_front();
         if (!view->isPtrLocked())
         {
             timedDelete(view);
         }
         else
         {
-            undeletedViews.push_back(view);
+            Application::deletionPool.push_back(view);
             brls::Logger::verbose("Application: will delete view: {}", view->describe());
         }
     }
-    Application::deletionPool = undeletedViews;
 
     if (g_timeFrame)
     {
@@ -1156,9 +1160,13 @@ void Application::exit()
 
     Application::clear();
 
-    // Free views deletion pool
-    for (auto view : Application::deletionPool)
+    // Free views deletion pool, including children enqueued by destructors.
+    while (!Application::deletionPool.empty())
+    {
+        auto* view = Application::deletionPool.front();
+        Application::deletionPool.pop_front();
         delete view;
+    }
 
     Application::deletionPool.clear();
 
@@ -1197,6 +1205,11 @@ bool Application::getFPSStatus()
 size_t Application::getFPS()
 {
     return Application::globalFPS;
+}
+
+float Application::getFrameTime()
+{
+    return Application::frameDeltaTime / 1000000.0f;
 }
 
 void Application::setLimitedFPS(size_t fps)
@@ -1541,7 +1554,7 @@ std::string Application::getLocale()
 
 void Application::addToFreeQueue(View* view)
 {
-    if (std::binary_search(deletionPool.cbegin(), deletionPool.cend(), view))
+    if (std::find(deletionPool.cbegin(), deletionPool.cend(), view) != deletionPool.cend())
         return;
 
     brls::Logger::verbose("Application::addToFreeQueue {}", view->describe());
