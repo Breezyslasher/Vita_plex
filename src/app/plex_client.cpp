@@ -1306,6 +1306,27 @@ bool PlexClient::fetchLibraryContent(const std::string& sectionKey, std::vector<
         item.audienceRating = extractJsonFloatRange(resp.body, objStart, objEnd, "audienceRating");
         item.contentRating = extractJsonValueRange(resp.body, objStart, objEnd, "contentRating");
         item.subtype = extractJsonValueRange(resp.body, objStart, objEnd, "subtype");
+        // Where it sits: a track's album and artist, an album's artist, an
+        // episode's season and show. Without them a track list could not be
+        // told apart by artist: voice "play <artist>" asked for the artist's
+        // tracks in one request (artist.id=), found none of them by that
+        // artist, and always went album by album, which leaves out singles
+        // and EPs. Only for those types, to keep big grids cheap.
+        if (item.type == "track" || item.type == "album" || item.type == "episode") {
+            item.parentTitle = extractJsonValueRange(resp.body, objStart, objEnd, "parentTitle");
+            item.parentRatingKey =
+                extractJsonValueRange(resp.body, objStart, objEnd, "parentRatingKey");
+            item.parentThumb = extractJsonValueRange(resp.body, objStart, objEnd, "parentThumb");
+            item.grandparentTitle =
+                extractJsonValueRange(resp.body, objStart, objEnd, "grandparentTitle");
+            item.grandparentRatingKey =
+                extractJsonValueRange(resp.body, objStart, objEnd, "grandparentRatingKey");
+            item.grandparentThumb =
+                extractJsonValueRange(resp.body, objStart, objEnd, "grandparentThumb");
+            item.index = extractJsonIntRange(resp.body, objStart, objEnd, "index");
+            item.parentIndex = extractJsonIntRange(resp.body, objStart, objEnd, "parentIndex");
+            item.userRating = extractJsonFloatRange(resp.body, objStart, objEnd, "userRating");
+        }
         // Skip summary and art for grid display - saves ~200-500 bytes per item
 
         if (!item.ratingKey.empty() && !item.title.empty()) {

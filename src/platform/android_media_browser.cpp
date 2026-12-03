@@ -458,16 +458,25 @@ std::vector<MediaItem> fetchArtistTracks(PlexClient& client, const std::string& 
                 matchKey(t.grandparentTitle) == matchKey(artist.title));
     };
 
-    // One request for the lot. The results are checked against the artist, so
-    // a server that ignores the filter cannot hand back the whole library.
+    // The lot, a page of 500 at a time (it stopped at the first 500). The
+    // results are checked against the artist, so a server that ignores the
+    // filter cannot hand back the whole library: a page with none of theirs
+    // ends it.
     if (!sectionKey.empty()) {
-        std::vector<MediaItem> all;
-        if (client.fetchLibraryContent(sectionKey, all, 10, 500, 0, nullptr,
-                                       "&artist.id=" + artistKey)) {
-            for (auto& t : all)
-                if (byArtist(t)) tracks.push_back(std::move(t));
+        constexpr int kPage = 500, kMax = 5000;
+        for (int offset = 0; offset < kMax; offset += kPage) {
+            std::vector<MediaItem> page;
+            if (!client.fetchLibraryContent(sectionKey, page, 10, kPage, offset, nullptr,
+                                            "&artist.id=" + artistKey))
+                break;
+            size_t theirs = 0;
+            for (auto& t : page)
+                if (byArtist(t)) { tracks.push_back(std::move(t)); theirs++; }
+            if (theirs == 0 || (int)page.size() < kPage) break;
         }
         if (!tracks.empty()) return tracks;
+        brls::Logger::warning("MediaBrowser: no tracks of artist {} in one request; album by "
+                              "album", artistKey);
     }
 
     // Otherwise album by album.
