@@ -1780,7 +1780,12 @@ int Application::getDefaultFont()
 {
     // borealis 0c0988d4: on Switch the Standard shared font is now primary
     // and carries the fallbacks (CJK, icons), as on the other platforms.
-    return Application::getFont(FONT_REGULAR);
+    // borealis 82327fea: looked up once (it is asked for on every label).
+    // Kept only once valid, so a call before the fonts are loaded is not
+    // remembered as no font.
+    static int regular = FONT_INVALID;
+    if (regular == FONT_INVALID) regular = Application::getFont(FONT_REGULAR);
+    return regular;
 }
 
 bool Application::XMLViewsRegisterContains(std::string name)

@@ -384,13 +384,14 @@ float Box::getPaddingRight()
 
 View* Box::getDefaultFocus()
 {
+    // A box that isn't visible offers neither itself nor its children
+    // (borealis 82327fea: it used to offer itself when focusable).
+    if (this->getVisibility() != Visibility::VISIBLE)
+        return nullptr;
+
     // Focus ourself first
     if (this->isFocusable())
         return this;
-
-    // A box that isn't visible must not offer its children either.
-    if (getVisibility() != Visibility::VISIBLE)
-        return nullptr;
 
     if (lastFocusedView) {
         View* view = lastFocusedView->getDefaultFocus();
