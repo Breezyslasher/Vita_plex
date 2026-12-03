@@ -203,6 +203,27 @@ std::string firstToAnswer(const std::vector<std::string>& urls, int timeoutSec) 
 
 }  // namespace
 
+void Application::recheckServerAddress(const std::string& why) {
+    std::unique_lock<std::mutex> lock(m_connectMutex, std::try_to_lock);
+    if (!lock.owns_lock() || !m_savedServerConnected) return;
+    PlexClient& client = PlexClient::getInstance();
+    const std::string current = client.getServerUrl();
+    if (current.empty()) return;
+    if (!firstToAnswer({current}, 4).empty()) {
+        brls::Logger::info("Server: {}; {} still answers", why, current);
+        return;
+    }
+    const std::string url = pickStartupServerUrl();
+    if (url.empty() || url == current) {
+        brls::Logger::warning("Server: {}; {} no longer answers, and no other address does",
+                              why, current);
+        return;
+    }
+    brls::Logger::info("Server: {}; {} no longer answers, connecting to {}", why, current, url);
+    // A failed connect leaves the client where it was (connectToServer).
+    client.connectToServer(url);
+}
+
 bool Application::connectSavedServer() {
     std::lock_guard<std::mutex> lock(m_connectMutex);
     PlexClient& client = PlexClient::getInstance();

@@ -41,6 +41,8 @@ public final class NetworkMonitor {
 
     // Implemented in src/platform/platform_android.cpp.
     static native void nativeLog(String line);   // also the activity's key log
+    // The default network changed: the server's address is checked again.
+    static native void nativeNetworkChanged();
 
     private static boolean sStarted;
     // onCapabilitiesChanged fires for signal strength and other details too;
@@ -129,6 +131,11 @@ public final class NetworkMonitor {
         ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(Network n) {
                 log("network " + n + " available");
+                try {
+                    nativeNetworkChanged();
+                } catch (Throwable t) {
+                    Log.w(TAG, "nativeNetworkChanged failed", t);
+                }
             }
 
             @Override public void onLosing(Network n, int maxMsToLive) {

@@ -358,6 +358,12 @@ public:
     // can run at the same time). A second caller waits for the first and
     // uses what it connected to. The address: pickStartupServerUrl's.
     bool connectSavedServer();
+    // After the network changed (Android's default network: Wi-Fi, mobile,
+    // a VPN coming or going): the address in use asked again, and if it no
+    // longer answers, one picked again as at start (home, then away) and
+    // connected to. Skipped while another connect runs. Blocking: call it
+    // off the UI thread.
+    void recheckServerAddress(const std::string& why);
 
     // Plex Home user state. The master token is the account-level token
     // returned by /users/signin or /pins/{id}; it's what fetchHomeUsers

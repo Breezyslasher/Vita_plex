@@ -12,6 +12,7 @@
 
 #include <borealis.hpp>
 #include "utils/http_client.hpp"
+#include "app/application.hpp"
 #include "platform/paths.hpp"   // platformPath for the log file
 
 #include <chrono>
@@ -557,6 +558,21 @@ Java_org_VitaPlex_app_VitaPlexActivity_nativeDeepLink(JNIEnv*, jclass) {
     brls::sync([]() {
         vitaplex::platform::invokeDeepLinkHandler();
     });
+}
+
+// Java -> native: the default network changed (NetworkMonitor.onAvailable).
+// The server address chosen at start may not answer on the new one: an
+// Android log started on mobile data through a VPN, where the home address
+// answered; when the VPN went, every request went on to the home address and
+// timed out for half an hour (Android Auto's library empty, its searches and
+// voice searches failing). A moment for the new network to settle, then the
+// address asked again (Application::recheckServerAddress).
+extern "C" JNIEXPORT void JNICALL
+Java_org_VitaPlex_app_NetworkMonitor_nativeNetworkChanged(JNIEnv*, jclass) {
+    std::thread([]() {
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+        ::vitaplex::Application::getInstance().recheckServerAddress("the network changed");
+    }).detach();
 }
 
 // Java -> native: one line from NetworkMonitor. Logged straight from the
