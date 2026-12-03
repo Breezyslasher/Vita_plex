@@ -210,7 +210,7 @@ void Application::recheckServerAddress(const std::string& why) {
     const std::string current = client.getServerUrl();
     if (current.empty()) return;
     if (!firstToAnswer({current}, 4).empty()) {
-        brls::Logger::info("Server: {}; {} still answers", why, current);
+        brls::Logger::debug("Server: {}; {} still answers", why, current);
         return;
     }
     const std::string url = pickStartupServerUrl();

@@ -43,6 +43,9 @@ public final class NetworkMonitor {
     static native void nativeLog(String line);   // also the activity's key log
     // The default network changed: the server's address is checked again.
     static native void nativeNetworkChanged();
+    // Android gave VitaPlex its network back: checked again too, as a check
+    // made while it was blocked (right after a change) learnt nothing.
+    static native void nativeNetworkUnblocked();
 
     private static boolean sStarted;
     // onCapabilitiesChanged fires for signal strength and other details too;
@@ -164,6 +167,13 @@ public final class NetworkMonitor {
                 log("network " + n + ": access " + (blocked ? "BLOCKED for VitaPlex"
                                                             : "allowed for VitaPlex")
                     + " (app " + processState() + ")");
+                if (!blocked) {
+                    try {
+                        nativeNetworkUnblocked();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "nativeNetworkUnblocked failed", t);
+                    }
+                }
             }
         };
 

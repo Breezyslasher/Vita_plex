@@ -1099,7 +1099,9 @@ struct SpokenFields {
 
 // A request the Assistant has already split up: search for each part as it
 // was heard. Empty when that finds nothing; the words as said are tried next.
-std::string resolveSpokenFields(PlexClient& client, const SpokenFields& f) {
+// said: the request as spoken, lowercased with the filler off (SpokenQuery::text).
+std::string resolveSpokenFields(PlexClient& client, const SpokenFields& f,
+                                const std::string& said) {
     if (!f.any()) return {};
     brls::Logger::info("MediaBrowser: Assistant heard focus=\"{}\" title=\"{}\" artist=\"{}\" "
                        "album=\"{}\" playlist=\"{}\" genre=\"{}\"",
@@ -1126,6 +1128,20 @@ std::string resolveSpokenFields(PlexClient& client, const SpokenFields& f) {
 
     if (f.focus == "artist" || (f.focus.empty() && f.title.empty() && f.album.empty())) {
         if (!f.artist.empty()) id = findArtistSongs(client, f.artist);
+        // "Free by Caleb house": the Assistant gave the artist (Caleb Hyles)
+        // and no title, and all of their songs played. The words before "by",
+        // unless they stand for any music ("songs by"), are a song of theirs
+        // when one sounds like them; else the artist plays as asked.
+        const size_t by = f.title.empty() ? said.find(" by ") : std::string::npos;
+        if (startsWith(id, "artistsongs/") && by != std::string::npos) {
+            const std::string song = trimSpaces(said.substr(0, by));
+            if (!wordsOf(song).empty() && !isGenericMusic(song)) {
+                brls::Logger::info("MediaBrowser: \"{}\" said before \"by\": a song of {}?",
+                                   song, f.artist);
+                const std::string track = closestArtistTrack(client, id, song);
+                if (!track.empty()) return track;
+            }
+        }
         return id;
     }
 
@@ -1176,7 +1192,7 @@ std::string resolveSearchQuery(PlexClient& client, const std::string& query,
 
     // The Assistant's own split first ("title: The World's Continuation,
     // artist: AmaLee"), then the guesses below from the words alone.
-    if (const std::string id = resolveSpokenFields(client, fields); !id.empty())
+    if (const std::string id = resolveSpokenFields(client, fields, q.text); !id.empty())
         return done(id);
 
     if (q.text.empty() || isGenericMusic(q.text)) {

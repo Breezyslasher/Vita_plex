@@ -575,6 +575,18 @@ Java_org_VitaPlex_app_NetworkMonitor_nativeNetworkChanged(JNIEnv*, jclass) {
     }).detach();
 }
 
+// Java -> native: Android gave VitaPlex its network back. A check made right
+// after a change while it was blocked could reach nothing (an Android log: a
+// VPN came up with the app cut off, every address "could not resolve"), so
+// the address is asked again now. Cheap when it answers: one /identity.
+extern "C" JNIEXPORT void JNICALL
+Java_org_VitaPlex_app_NetworkMonitor_nativeNetworkUnblocked(JNIEnv*, jclass) {
+    std::thread([]() {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        ::vitaplex::Application::getInstance().recheckServerAddress("network access came back");
+    }).detach();
+}
+
 // Java -> native: one line from NetworkMonitor. Logged straight from the
 // calling thread rather than through brls::sync: the logger is thread-safe, and
 // the main loop is not guaranteed to be turning at the moment the network goes,
