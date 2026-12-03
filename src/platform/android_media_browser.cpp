@@ -127,8 +127,12 @@ bool ensureClientReady() {
         return false;
     }
 
-    client.setAuthToken(app.getAuthToken());
-    const bool ok = client.connectToServer(app.getServerUrl());
+    // Through the app's own connect: if its start-up restore is running it
+    // waits for it and uses that connection, else it picks a reachable
+    // address (home first, then away) as the restore does. Connecting to the
+    // saved address itself raced the restore and, away from home, pointed
+    // the client at the home address after the restore had connected.
+    const bool ok = app.connectSavedServer();
     brls::Logger::info("MediaBrowser: cold client bootstrap {}", ok ? "ok" : "failed");
     return ok;
 }

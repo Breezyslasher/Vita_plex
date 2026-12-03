@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <mutex>
 #include <string>
 #include <functional>
 #include <vector>
@@ -352,6 +353,11 @@ public:
     // within a few seconds, else the saved one, else a remote one that
     // answers. The saved one alone when no addresses are known.
     std::string pickStartupServerUrl();
+    // The client connected to the saved server, once, whoever asks first:
+    // the start-up restore, or the Android media browser's cold start (which
+    // can run at the same time). A second caller waits for the first and
+    // uses what it connected to. The address: pickStartupServerUrl's.
+    bool connectSavedServer();
 
     // Plex Home user state. The master token is the account-level token
     // returned by /users/signin or /pins/{id}; it's what fetchHomeUsers
@@ -431,6 +437,8 @@ private:
     std::string m_currentHomeUserUuid;
     std::string m_currentHomeUserTitle;
     std::string m_serverUrl;
+    std::mutex m_connectMutex;          // connectSavedServer()
+    bool m_savedServerConnected = false;
     // "L:<uri> R:<uri> X:<uri> ...": local, remote, relay (setServerAddresses).
     std::string m_serverAddresses;
     std::string m_username;

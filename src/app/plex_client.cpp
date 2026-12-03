@@ -1024,29 +1024,34 @@ bool PlexClient::connectToServer(const std::string& url, int timeoutSeconds) {
                        timeoutSeconds);
 
     // Normalize URL - ensure http/https is lowercase
-    m_serverUrl = url;
-    if (m_serverUrl.length() > 7) {
-        size_t colonPos = m_serverUrl.find("://");
+    std::string target = url;
+    if (target.length() > 7) {
+        size_t colonPos = target.find("://");
         if (colonPos != std::string::npos && colonPos < 6) {
             for (size_t i = 0; i < colonPos; i++) {
-                m_serverUrl[i] = tolower(m_serverUrl[i]);
+                target[i] = tolower(target[i]);
             }
         }
     }
-    Application::getInstance().setServerUrl(m_serverUrl);  // Use normalized URL
 
     brls::Logger::debug("Connection timeout: {} seconds", timeoutSeconds);
 
-    // Probe one base URL. m_serverUrl is set before the call because
-    // buildApiUrl() reads it; a failed probe restores the previous value
-    // so a rejected fallback can't leave the client pointed at a dead host.
+    // Probe one base URL without touching m_serverUrl: the client may be
+    // connected already and in use on other threads, and a failed attempt
+    // must leave it where it was. An Android log: the media browser's cold
+    // start tried the saved home address while the app was connected away
+    // from home; this used to point the whole client (and the saved
+    // setting) at the home address as it tried, and leave it there, so every
+    // request after timed out.
     auto probe = [&](const std::string& base) -> bool {
-        const std::string previous = m_serverUrl;
-        m_serverUrl = base;
+        std::string probeUrl = base;
+        while (!probeUrl.empty() && probeUrl.back() == '/') probeUrl.pop_back();
+        probeUrl += "/";
+        if (!m_authToken.empty()) probeUrl += "?X-Plex-Token=" + m_authToken;
 
         HttpClient client;
         HttpRequest req;
-        req.url = buildApiUrl("/");
+        req.url = probeUrl;
         req.method = "GET";
         req.headers["Accept"] = "application/json";
         req.timeout = timeoutSeconds;
@@ -1061,21 +1066,22 @@ bool PlexClient::connectToServer(const std::string& url, int timeoutSeconds) {
             m_currentServer.name = extractJsonValue(resp.body, "friendlyName");
             m_currentServer.machineIdentifier = extractJsonValue(resp.body, "machineIdentifier");
             m_currentServer.address = base;
+            m_serverUrl = base;   // committed only once it answers
             return true;
         }
 
-        m_serverUrl = previous;
         brls::Logger::error("Connection failed: {} for {}", resp.statusCode, base);
         return false;
     };
 
-    bool connected = probe(m_serverUrl);
+    bool connected = probe(target);
+    if (connected) Application::getInstance().setServerUrl(target);  // the saved one
 
     if (!connected) {
         // The plex.direct name may simply be unresolvable — internet down,
         // DNS blocked, or plex.tv's nameservers unreachable — while the
         // server itself sits on the same LAN. Retry over its embedded IP.
-        const std::string fallback = plexDirectFallbackUrl(m_serverUrl);
+        const std::string fallback = plexDirectFallbackUrl(target);
         if (!fallback.empty()) {
             brls::Logger::info("Retrying over the LAN address {} (plex.direct name unreachable)",
                                fallback);
@@ -1087,6 +1093,7 @@ bool PlexClient::connectToServer(const std::string& url, int timeoutSeconds) {
                 // canonical and is retried first every time; this fallback
                 // is re-derived whenever it's needed again.
                 brls::Logger::info("Connected over LAN fallback (DNS for plex.direct failed)");
+                Application::getInstance().setServerUrl(target);  // the canonical one
             }
         }
     }
@@ -1106,7 +1113,7 @@ bool PlexClient::connectToServer(const std::string& url, int timeoutSeconds) {
     }
 
     // Per-attempt failures were already logged inside probe().
-    brls::Logger::error("Connection failed: no reachable address for {}", m_serverUrl);
+    brls::Logger::error("Connection failed: no reachable address for {}", target);
     return false;
 }
 

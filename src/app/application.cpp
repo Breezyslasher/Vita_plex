@@ -104,10 +104,9 @@ void Application::run() {
         brls::Logger::info("Restoring saved session{}...",
                            isLoggedIn() ? "" : " (local server, no account)");
         // Verify connection and go to main
-        PlexClient::getInstance().setAuthToken(m_authToken);
         // Use connectToServer to properly initialize (including Live TV check).
         // The address: a home network one first when the server has one.
-        if (PlexClient::getInstance().connectToServer(pickStartupServerUrl())) {
+        if (connectSavedServer()) {
             brls::Logger::info("Restored session and connected to server");
             // Bidirectional sync: push local offline progress, pull server
             // progress. Off the UI thread: one request a download held the
@@ -203,6 +202,15 @@ std::string firstToAnswer(const std::vector<std::string>& urls, int timeoutSec) 
 }
 
 }  // namespace
+
+bool Application::connectSavedServer() {
+    std::lock_guard<std::mutex> lock(m_connectMutex);
+    PlexClient& client = PlexClient::getInstance();
+    if (m_savedServerConnected && !client.getServerUrl().empty()) return true;
+    client.setAuthToken(m_authToken);
+    m_savedServerConnected = client.connectToServer(pickStartupServerUrl());
+    return m_savedServerConnected;
+}
 
 std::string Application::pickStartupServerUrl() {
     std::vector<std::string> local, remote, relay;
