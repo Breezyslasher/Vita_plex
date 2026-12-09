@@ -1166,6 +1166,7 @@ void LibrarySectionTab::showAllItems() {
     m_currentPlaylistId.clear();
     m_trackListRendered = 0;
     m_trackListLoadMoreBtn = nullptr;
+    m_trackListLoadMoreLabel = nullptr;
     m_trackListScroll->setVisibility(brls::Visibility::GONE);
     syncTrackListFocus();
     m_contentGrid->setVisibility(brls::Visibility::VISIBLE);
@@ -1615,6 +1616,7 @@ void LibrarySectionTab::showPlaylistTrackList(std::vector<MediaItem>&& tracks,
     m_currentPlaylistId = playlistId;
     m_trackListRendered = 0;
     m_trackListLoadMoreBtn = nullptr;
+    m_trackListLoadMoreLabel = nullptr;
 
     // Flip visibility BEFORE updateViewModeButtons() so its focus-
     // transfer logic sees the right target (m_trackListScroll, not
@@ -1642,11 +1644,20 @@ void LibrarySectionTab::showPlaylistTrackList(std::vector<MediaItem>&& tracks,
 }
 
 void LibrarySectionTab::appendTrackListPage() {
-    // Remove existing "Load More" button
-    if (m_trackListLoadMoreBtn) {
-        m_trackListBox->removeView(m_trackListLoadMoreBtn);
-        m_trackListLoadMoreBtn = nullptr;
+    // The "Load More" button stays where it is while the page goes in above
+    // it. It used to be removed and made again here, and this runs from its
+    // own tap: the button being tapped (and focused) taken out of the list
+    // under the touch handling, which crashed an Android phone on "Load More"
+    // in a 4093-track playlist. Once nothing remains it goes, a frame later.
+    brls::Button* loadMore = m_trackListLoadMoreBtn;
+    const bool fromLoadMore = loadMore && brls::Application::getCurrentFocus() == loadMore;
+    size_t insertAt = m_trackListBox->getChildren().size();
+    if (loadMore) {
+        const auto& kids = m_trackListBox->getChildren();
+        for (size_t k = 0; k < kids.size(); k++)
+            if (kids[k] == loadMore) { insertAt = k; break; }
     }
+    brls::View* firstNewRow = nullptr;
 
     size_t end = std::min(m_trackListRendered + playlistTrackPageSize(), m_playlistTracks.size());
 
@@ -1757,20 +1768,19 @@ void LibrarySectionTab::appendTrackListPage() {
                 if (status.state == brls::GestureState::START) openMenu();
             }));
 
-        m_trackListBox->addView(row);
+        m_trackListBox->addView(row, insertAt++);
+        if (!firstNewRow) firstNewRow = row;
     }
 
     m_trackListRendered = end;
 
-    // Add "Load More" button if there are remaining tracks
-    if (m_trackListRendered < m_playlistTracks.size()) {
-        size_t remaining = m_playlistTracks.size() - m_trackListRendered;
+    const size_t remaining = m_playlistTracks.size() - m_trackListRendered;
+    if (remaining > 0 && !loadMore) {
         m_trackListLoadMoreBtn = new brls::Button();
-        auto* label = new brls::Label();
-        label->setText("Load More (" + std::to_string(remaining) + " remaining)");
-        label->setFontSize(16);
-        label->setHorizontalAlign(brls::HorizontalAlign::CENTER);
-        m_trackListLoadMoreBtn->addView(label);
+        m_trackListLoadMoreLabel = new brls::Label();
+        m_trackListLoadMoreLabel->setFontSize(16);
+        m_trackListLoadMoreLabel->setHorizontalAlign(brls::HorizontalAlign::CENTER);
+        m_trackListLoadMoreBtn->addView(m_trackListLoadMoreLabel);
         m_trackListLoadMoreBtn->setMarginTop(10);
         m_trackListLoadMoreBtn->setHeight(44);
         m_trackListLoadMoreBtn->registerClickAction([this](brls::View*) {
@@ -1779,6 +1789,28 @@ void LibrarySectionTab::appendTrackListPage() {
         });
         m_trackListLoadMoreBtn->addGestureRecognizer(new brls::TapGestureRecognizer(m_trackListLoadMoreBtn));
         m_trackListBox->addView(m_trackListLoadMoreBtn);
+    }
+    if (remaining > 0 && m_trackListLoadMoreLabel)
+        m_trackListLoadMoreLabel->setText("Load More (" + std::to_string(remaining) + " remaining)");
+
+    // On from where the list was: the first new row.
+    if (fromLoadMore && firstNewRow) brls::Application::giveFocus(firstNewRow);
+
+    if (remaining == 0 && loadMore) {
+        // Nothing left: the button goes, but not under its own tap. A frame
+        // later, and only if it is still in this list (a redraw of the list,
+        // clearViews, frees it first).
+        m_trackListLoadMoreBtn = nullptr;
+        m_trackListLoadMoreLabel = nullptr;
+        if (brls::Application::getCurrentFocus() == loadMore && firstNewRow)
+            brls::Application::giveFocus(firstNewRow);
+        auto alive = m_alive;
+        brls::Box* box = m_trackListBox;
+        brls::sync([alive, box, loadMore]() {
+            if (!alive || !*alive) return;
+            for (brls::View* child : box->getChildren())
+                if (child == loadMore) { box->removeView(loadMore); return; }
+        });
     }
 
     // Rows and the load-more button are built focusable. If the list happens to
@@ -1809,6 +1841,7 @@ void LibrarySectionTab::removePlaylistTrack(const std::string& playlistItemId,
             const size_t shown = m_trackListRendered;
             m_trackListBox->clearViews();
             m_trackListLoadMoreBtn = nullptr;
+            m_trackListLoadMoreLabel = nullptr;
             m_trackListRendered = 0;
             while (m_trackListRendered < std::min(shown, m_playlistTracks.size()))
                 appendTrackListPage();

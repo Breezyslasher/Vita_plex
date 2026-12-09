@@ -183,6 +183,7 @@ private:
     std::string m_currentPlaylistId;
     size_t m_trackListRendered = 0;  // How many track rows rendered so far
     brls::Button* m_trackListLoadMoreBtn = nullptr;
+    brls::Label* m_trackListLoadMoreLabel = nullptr;   // its "N remaining"
 
     static size_t playlistTrackPageSize();
 
