@@ -169,7 +169,19 @@ PlayerActivity* PlayerActivity::createWithQueue(const std::vector<MediaItem>& tr
 
         // Build URI from parent ratingKey (album/season) if available, otherwise from first track
         std::string uri;
-        if (!tracks[0].parentRatingKey.empty()) {
+        // Tracks from more than one album (an artist, a voice request): the
+        // first track's album named the lot, so the server's queue held that
+        // album only (an Android log: 12 of an artist's 13, 12 of another's
+        // 60) and was turned down. The tracks themselves are named instead
+        // (library/metadata/a,b,c), up to 200 to keep the URL a sane length.
+        bool oneParent = !tracks[0].parentRatingKey.empty();
+        for (const auto& t : tracks)
+            if (t.parentRatingKey != tracks[0].parentRatingKey) { oneParent = false; break; }
+        if (!oneParent && tracks.size() > 1 && tracks.size() <= 200) {
+            std::string keys;
+            for (const auto& t : tracks) keys += (keys.empty() ? "" : ",") + t.ratingKey;
+            uri = client.buildPlayQueueURI(keys);
+        } else if (!tracks[0].parentRatingKey.empty()) {
             uri = client.buildPlayQueueDirectoryURI(tracks[0].parentRatingKey);
         } else {
             // No container to name: right for a single track, a lie for several, which the check below catches.
