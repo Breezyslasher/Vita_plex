@@ -6683,8 +6683,9 @@ bool PlexClient::createPlayQueueFromPlaylist(int playlistID, const std::string& 
     return result.playQueueID > 0;
 }
 
-bool PlexClient::getPlayQueue(int playQueueID, PlayQueueContainer& result) {
-    std::string url = buildApiUrl("/playQueues/" + std::to_string(playQueueID));
+bool PlexClient::getPlayQueue(int playQueueID, PlayQueueContainer& result, int window) {
+    std::string url = buildApiUrl("/playQueues/" + std::to_string(playQueueID) +
+                                  (window > 0 ? "?window=" + std::to_string(window) : ""));
 
     HttpClient client;
     HttpRequest req;

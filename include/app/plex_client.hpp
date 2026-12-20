@@ -664,7 +664,9 @@ public:
                                      PlayQueueContainer& result, int shuffle = 0,
                                      const std::string& key = "");
     // Retrieve an existing play queue
-    bool getPlayQueue(int playQueueID, PlayQueueContainer& result);
+    // window: items to return each side of the selected one (Plex sends a
+    // window of the queue, not all of it); 0 for the server's own.
+    bool getPlayQueue(int playQueueID, PlayQueueContainer& result, int window = 0);
     // Add items to an existing play queue (party mode / play next)
     bool addToPlayQueue(int playQueueID, const std::string& uri, bool playNext = false);
     // Clear all items from a play queue

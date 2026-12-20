@@ -15,6 +15,7 @@
 #include "app/application.hpp"
 #include "platform/paths.hpp"   // platformPath for the log file
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -567,12 +568,27 @@ Java_org_VitaPlex_app_VitaPlexActivity_nativeDeepLink(JNIEnv*, jclass) {
 // timed out for half an hour (Android Auto's library empty, its searches and
 // voice searches failing). A moment for the new network to settle, then the
 // address asked again (Application::recheckServerAddress).
+// Whether Android lets VitaPlex use the network now (NetworkMonitor's
+// onBlockedStatusChanged). A check made while blocked reaches nothing: an
+// Android log had access flip blocked/allowed/blocked within milliseconds in
+// the background, and each check a second later tried every address of the
+// server for nothing.
+static std::atomic<bool> s_networkAllowed{true};
+
+static void recheckServerSoon(int seconds, const char* why) {
+    std::thread([seconds, why]() {
+        std::this_thread::sleep_for(std::chrono::seconds(seconds));
+        if (!s_networkAllowed.load()) {
+            brls::Logger::debug("Server: {}, but network access is blocked; not checked", why);
+            return;
+        }
+        ::vitaplex::Application::getInstance().recheckServerAddress(why);
+    }).detach();
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_org_VitaPlex_app_NetworkMonitor_nativeNetworkChanged(JNIEnv*, jclass) {
-    std::thread([]() {
-        std::this_thread::sleep_for(std::chrono::seconds(2));
-        ::vitaplex::Application::getInstance().recheckServerAddress("the network changed");
-    }).detach();
+    recheckServerSoon(2, "the network changed");
 }
 
 // Java -> native: Android gave VitaPlex its network back. A check made right
@@ -580,11 +596,9 @@ Java_org_VitaPlex_app_NetworkMonitor_nativeNetworkChanged(JNIEnv*, jclass) {
 // VPN came up with the app cut off, every address "could not resolve"), so
 // the address is asked again now. Cheap when it answers: one /identity.
 extern "C" JNIEXPORT void JNICALL
-Java_org_VitaPlex_app_NetworkMonitor_nativeNetworkUnblocked(JNIEnv*, jclass) {
-    std::thread([]() {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-        ::vitaplex::Application::getInstance().recheckServerAddress("network access came back");
-    }).detach();
+Java_org_VitaPlex_app_NetworkMonitor_nativeNetworkAccess(JNIEnv*, jclass, jboolean allowed) {
+    s_networkAllowed.store(allowed == JNI_TRUE);
+    if (allowed == JNI_TRUE) recheckServerSoon(1, "network access came back");
 }
 
 // Java -> native: one line from NetworkMonitor. Logged straight from the

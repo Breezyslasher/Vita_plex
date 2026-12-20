@@ -205,6 +205,21 @@ PlayerActivity* PlayerActivity::createWithQueue(const std::vector<MediaItem>& tr
             created = client.createPlayQueue(uri, queueType, pq, startKey) && !pq.items.empty();
         }
 
+        // Plex answers with a window of the queue around the current item (21
+        // of 100 on an Android log), not all of it: a queue whose total is all
+        // the tracks is asked for again with a window that holds them all.
+        if (created && (int)pq.items.size() < (int)tracks.size() &&
+            pq.playQueueTotalCount >= (int)tracks.size()) {
+            PlexClient::PlayQueueContainer whole;
+            if (client.getPlayQueue(pq.playQueueID, whole, (int)tracks.size()) &&
+                whole.items.size() > pq.items.size()) {
+                brls::Logger::info("PlayerActivity: server play queue {}: {} of {} items in its "
+                                   "answer, {} asked for again", pq.playQueueID, pq.items.size(),
+                                   pq.playQueueTotalCount, whole.items.size());
+                pq = std::move(whole);
+            }
+        }
+
         // Reject a server queue holding less than was asked for; Plex sends a window, so count what arrived.
         const int serverCount = (int)pq.items.size();
         serverOk = created && serverCount >= (int)tracks.size();
