@@ -2045,11 +2045,59 @@ class SDLInputConnection extends BaseInputConnection {
            }
         }
 
+        // VitaPlex: what the keyboard asks to delete before the cursor but this
+        // box does not hold (a keyboard keeping its own idea of the text, a box
+        // made afresh) is a backspace all the same. Deleted only from the box,
+        // it reached the app as nothing: in search on an Android phone, delete
+        // did nothing for a few presses before it started deleting.
+        final int missing = Math.max(0, beforeLength - textBeforeCursor());
         if (!super.deleteSurroundingText(beforeLength, afterLength)) {
             return false;
         }
         updateText();
+        for (int i = 0; i < missing; i++) {
+            nativeGenerateScancodeForUnichar('\b');
+        }
         return true;
+    }
+
+    // VitaPlex: keyboards may delete by code points (Android 7+), which went
+    // straight to the box without the updateText() that tells the app, so no
+    // backspace reached it until the box was empty and the keyboard fell back
+    // to a Delete key. Through the same path as deleteSurroundingText.
+    @Override
+    @android.annotation.TargetApi(24)
+    public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+        final Editable content = getEditable();
+        if (content == null) {
+            return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength);
+        }
+        final int cursor = Math.max(0, Selection.getSelectionStart(content));
+        // Code points before the cursor, as UTF-16 units: what deleteSurroundingText takes.
+        int units = 0, points = 0;
+        while (points < beforeLength && cursor - units > 0) {
+            units += Character.charCount(Character.codePointBefore(content, cursor - units));
+            points++;
+        }
+        final int missing = beforeLength - points;
+        if (!super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)) {
+            return false;
+        }
+        updateText();
+        for (int i = 0; i < missing; i++) {
+            nativeGenerateScancodeForUnichar('\b');
+        }
+        return true;
+    }
+
+    // UTF-16 units in the box before the cursor.
+    private int textBeforeCursor() {
+        final Editable content = getEditable();
+        if (content == null) {
+            return 0;
+        }
+        final int cursor = Selection.getSelectionStart(content);
+        return cursor < 0 ? content.length() : cursor;
     }
 
     protected void updateText() {

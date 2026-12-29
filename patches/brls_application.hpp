@@ -227,6 +227,12 @@ class Application
     static size_t getFPS();
 
     /**
+     * Measured time between main-loop iterations, in seconds (0 on the first).
+     * Use this for continuous movement instead of the averaged FPS counter.
+     */
+    static float getFrameTime();
+
+    /**
      * Set the FPS limit
      * @param fps 0 to disable limit
      */
@@ -357,6 +363,9 @@ class Application
     }
     inline static bool isHoldAToOpenMenuEnabled() { return holdAToOpenMenu; }
 
+    // Return true if input type was changed
+    static bool setInputType(InputType type);
+
     inline static void enableDebuggingView(bool enable)
     {
         debuggingViewEnabled = enable;
@@ -396,6 +405,10 @@ class Application
     }
 
     static void tryDeinitFirstResponder(View* view);
+
+    // Called by View::~View() to drop every reference the application may
+    // still hold on a view being destroyed; no event is fired on it.
+    static void onViewDestroyed(View* view);
 
     static void addToWatchedKeys(const BrlsKeyCombination key);
 
@@ -504,9 +517,6 @@ class Application
     inline static MouseState currentMouseState;
     inline static NotificationManager* notificationManager;
 
-    // Return true if input type was changed
-    static bool setInputType(InputType type);
-
     inline static InputType inputType = InputType::GAMEPAD;
     inline static std::vector<BrlsKeyState> watchedKeys;
     inline static std::vector<BrlsKeyState> oldWatchedKeys;
@@ -529,6 +539,7 @@ class Application
     inline static size_t globalFPS                      = 60;
     inline static Time limitedFrameTime                 = 0;
     inline static Time frameStartTime                   = 0;
+    inline static Time frameDeltaTime                   = 0;
     inline static bool hintsLiteMode                    = false;
 
     inline static bool deactivatedBehavior = false;

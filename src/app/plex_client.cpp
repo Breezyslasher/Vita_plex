@@ -1024,29 +1024,34 @@ bool PlexClient::connectToServer(const std::string& url, int timeoutSeconds) {
                        timeoutSeconds);
 
     // Normalize URL - ensure http/https is lowercase
-    m_serverUrl = url;
-    if (m_serverUrl.length() > 7) {
-        size_t colonPos = m_serverUrl.find("://");
+    std::string target = url;
+    if (target.length() > 7) {
+        size_t colonPos = target.find("://");
         if (colonPos != std::string::npos && colonPos < 6) {
             for (size_t i = 0; i < colonPos; i++) {
-                m_serverUrl[i] = tolower(m_serverUrl[i]);
+                target[i] = tolower(target[i]);
             }
         }
     }
-    Application::getInstance().setServerUrl(m_serverUrl);  // Use normalized URL
 
     brls::Logger::debug("Connection timeout: {} seconds", timeoutSeconds);
 
-    // Probe one base URL. m_serverUrl is set before the call because
-    // buildApiUrl() reads it; a failed probe restores the previous value
-    // so a rejected fallback can't leave the client pointed at a dead host.
+    // Probe one base URL without touching m_serverUrl: the client may be
+    // connected already and in use on other threads, and a failed attempt
+    // must leave it where it was. An Android log: the media browser's cold
+    // start tried the saved home address while the app was connected away
+    // from home; this used to point the whole client (and the saved
+    // setting) at the home address as it tried, and leave it there, so every
+    // request after timed out.
     auto probe = [&](const std::string& base) -> bool {
-        const std::string previous = m_serverUrl;
-        m_serverUrl = base;
+        std::string probeUrl = base;
+        while (!probeUrl.empty() && probeUrl.back() == '/') probeUrl.pop_back();
+        probeUrl += "/";
+        if (!m_authToken.empty()) probeUrl += "?X-Plex-Token=" + m_authToken;
 
         HttpClient client;
         HttpRequest req;
-        req.url = buildApiUrl("/");
+        req.url = probeUrl;
         req.method = "GET";
         req.headers["Accept"] = "application/json";
         req.timeout = timeoutSeconds;
@@ -1061,21 +1066,22 @@ bool PlexClient::connectToServer(const std::string& url, int timeoutSeconds) {
             m_currentServer.name = extractJsonValue(resp.body, "friendlyName");
             m_currentServer.machineIdentifier = extractJsonValue(resp.body, "machineIdentifier");
             m_currentServer.address = base;
+            m_serverUrl = base;   // committed only once it answers
             return true;
         }
 
-        m_serverUrl = previous;
         brls::Logger::error("Connection failed: {} for {}", resp.statusCode, base);
         return false;
     };
 
-    bool connected = probe(m_serverUrl);
+    bool connected = probe(target);
+    if (connected) Application::getInstance().setServerUrl(target);  // the saved one
 
     if (!connected) {
         // The plex.direct name may simply be unresolvable — internet down,
         // DNS blocked, or plex.tv's nameservers unreachable — while the
         // server itself sits on the same LAN. Retry over its embedded IP.
-        const std::string fallback = plexDirectFallbackUrl(m_serverUrl);
+        const std::string fallback = plexDirectFallbackUrl(target);
         if (!fallback.empty()) {
             brls::Logger::info("Retrying over the LAN address {} (plex.direct name unreachable)",
                                fallback);
@@ -1087,6 +1093,7 @@ bool PlexClient::connectToServer(const std::string& url, int timeoutSeconds) {
                 // canonical and is retried first every time; this fallback
                 // is re-derived whenever it's needed again.
                 brls::Logger::info("Connected over LAN fallback (DNS for plex.direct failed)");
+                Application::getInstance().setServerUrl(target);  // the canonical one
             }
         }
     }
@@ -1106,7 +1113,7 @@ bool PlexClient::connectToServer(const std::string& url, int timeoutSeconds) {
     }
 
     // Per-attempt failures were already logged inside probe().
-    brls::Logger::error("Connection failed: no reachable address for {}", m_serverUrl);
+    brls::Logger::error("Connection failed: no reachable address for {}", target);
     return false;
 }
 
@@ -1299,6 +1306,27 @@ bool PlexClient::fetchLibraryContent(const std::string& sectionKey, std::vector<
         item.audienceRating = extractJsonFloatRange(resp.body, objStart, objEnd, "audienceRating");
         item.contentRating = extractJsonValueRange(resp.body, objStart, objEnd, "contentRating");
         item.subtype = extractJsonValueRange(resp.body, objStart, objEnd, "subtype");
+        // Where it sits: a track's album and artist, an album's artist, an
+        // episode's season and show. Without them a track list could not be
+        // told apart by artist: voice "play <artist>" asked for the artist's
+        // tracks in one request (artist.id=), found none of them by that
+        // artist, and always went album by album, which leaves out singles
+        // and EPs. Only for those types, to keep big grids cheap.
+        if (item.type == "track" || item.type == "album" || item.type == "episode") {
+            item.parentTitle = extractJsonValueRange(resp.body, objStart, objEnd, "parentTitle");
+            item.parentRatingKey =
+                extractJsonValueRange(resp.body, objStart, objEnd, "parentRatingKey");
+            item.parentThumb = extractJsonValueRange(resp.body, objStart, objEnd, "parentThumb");
+            item.grandparentTitle =
+                extractJsonValueRange(resp.body, objStart, objEnd, "grandparentTitle");
+            item.grandparentRatingKey =
+                extractJsonValueRange(resp.body, objStart, objEnd, "grandparentRatingKey");
+            item.grandparentThumb =
+                extractJsonValueRange(resp.body, objStart, objEnd, "grandparentThumb");
+            item.index = extractJsonIntRange(resp.body, objStart, objEnd, "index");
+            item.parentIndex = extractJsonIntRange(resp.body, objStart, objEnd, "parentIndex");
+            item.userRating = extractJsonFloatRange(resp.body, objStart, objEnd, "userRating");
+        }
         // Skip summary and art for grid display - saves ~200-500 bytes per item
 
         if (!item.ratingKey.empty() && !item.title.empty()) {
@@ -4025,7 +4053,7 @@ bool PlexClient::resolveTranscodeUrl(const std::string& ratingKey, std::string& 
 #endif
     if (noDirectPlay && !settings.forceTranscode) {
         queryParams += "&directPlay=0&directStream=1";
-    } else if (settings.directPlay && !settings.forceTranscode) {
+    } else if (settings.directPlay && !settings.forceTranscode && !this->noDirectPlay(ratingKey)) {
         queryParams += "&directPlay=1&directStream=1";
     } else if (settings.forceTranscode) {
         queryParams += "&directPlay=0&directStream=0";
@@ -4233,7 +4261,7 @@ bool PlexClient::resolveTranscodeUrl(const std::string& ratingKey, std::string& 
     // playable simply would not start, which is what "music works on one device
     // and not another" turns out to be: the same code, a different decision.
     // The constrained ports opt out earlier by never asking for direct play.
-    if (settings.directPlay && !settings.forceTranscode &&
+    if (settings.directPlay && !settings.forceTranscode && !this->noDirectPlay(ratingKey) &&
         decisionResp.statusCode == 200 &&
         (decisionResp.body.find("\"decision\":\"directplay\"") != std::string::npos ||
          decisionResp.body.find("Direct play OK") != std::string::npos)) {
@@ -4644,7 +4672,22 @@ bool PlexClient::fetchLiveTVChannels(std::vector<LiveTVChannel>& channels) {
 
     // Official API: GET /livetv/epg/channels?lineup={lineupUri}
     // Returns Channel array with: callSign, identifier, channelVcn, hd, thumb, title, key
-    if (!m_lineupUri.empty()) {
+    //
+    // Refused (403) to a Home user who is not the server owner, even one
+    // allowed Live TV: an Android log had it take 3 s each time for Gene
+    // before the provider's own list below gave all 46 channels. Once
+    // refused for a user's token, not asked again this session.
+    static std::mutex s_epgRefusedLock;
+    static std::set<std::string> s_epgRefusedTokens;
+    bool epgRefused;
+    {
+        std::lock_guard<std::mutex> lk(s_epgRefusedLock);
+        epgRefused = s_epgRefusedTokens.count(m_authToken) > 0;
+    }
+    if (epgRefused)
+        brls::Logger::debug("fetchLiveTVChannels: /livetv/epg/channels refused this user before; "
+                            "the provider's list");
+    if (!m_lineupUri.empty() && !epgRefused) {
         std::string url = buildApiUrl("/livetv/epg/channels");
         url += "&lineup=" + HttpClient::urlEncode(m_lineupUri);
         req.url = url;
@@ -4733,6 +4776,10 @@ bool PlexClient::fetchLiveTVChannels(std::vector<LiveTVChannel>& channels) {
             // fallback below, which has no logos and no real channel titles.
             brls::Logger::warning("fetchLiveTVChannels: /livetv/epg/channels returned HTTP {} ({} bytes)",
                                   resp.statusCode, resp.body.length());
+            if (resp.statusCode == 403) {
+                std::lock_guard<std::mutex> lk(s_epgRefusedLock);
+                s_epgRefusedTokens.insert(m_authToken);
+            }
         }
     }
 
@@ -6194,6 +6241,7 @@ bool PlexClient::fetchPlaylistItems(const std::string& playlistId, std::vector<P
         item.media.index = extractJsonInt(objStr, "index");  // Track number
         item.media.type = extractJsonValue(objStr, "type");
         item.media.mediaType = parseMediaType(item.media.type);
+        item.media.playlistItemId = item.playlistItemId;
 
         if (!item.media.ratingKey.empty()) {
             items.push_back(item);
@@ -6654,8 +6702,9 @@ bool PlexClient::createPlayQueueFromPlaylist(int playlistID, const std::string& 
     return result.playQueueID > 0;
 }
 
-bool PlexClient::getPlayQueue(int playQueueID, PlayQueueContainer& result) {
-    std::string url = buildApiUrl("/playQueues/" + std::to_string(playQueueID));
+bool PlexClient::getPlayQueue(int playQueueID, PlayQueueContainer& result, int window) {
+    std::string url = buildApiUrl("/playQueues/" + std::to_string(playQueueID) +
+                                  (window > 0 ? "?window=" + std::to_string(window) : ""));
 
     HttpClient client;
     HttpRequest req;

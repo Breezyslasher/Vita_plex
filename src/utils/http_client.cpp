@@ -12,7 +12,9 @@
 #include <cstring>
 #include <cstdio>
 #include <cctype>
+#include <chrono>
 #include <mutex>
+#include <thread>
 #include <set>
 
 namespace vitaplex {
@@ -40,14 +42,18 @@ std::string redactTokensInUrl(const std::string& url) {
     return out;
 }
 
-// Process-wide curl share: DNS results, TLS session IDs and the connection
-// cache are shared across every HttpClient instance. Subsystems each own a
-// client (guide fetch, channel list, DVR checks, image loader, downloads),
-// and without sharing, every one of them pays a fresh TCP + TLS handshake —
-// ~300-600ms per call on Vita against a plex.direct host. With the share,
-// later calls reuse a warm connection (or at least an abbreviated TLS
-// resumption). The share is created once and intentionally never freed:
-// it must outlive every easy handle, including ones alive at exit.
+// Process-wide curl share: DNS results and TLS session IDs are shared across
+// every HttpClient instance. Subsystems each own a client (guide fetch,
+// channel list, DVR checks, image loader, downloads), and without sharing,
+// every one of them pays a full TLS handshake. With the share, later calls
+// get an abbreviated TLS resumption, and each client still reuses its own
+// connection. The share is created once and intentionally never freed: it
+// must outlive every easy handle, including ones alive at exit.
+//
+// Not the connection cache (CURL_LOCK_DATA_CONNECT): curl documents that
+// sharing connections between threads running at once is not safe, locks
+// or not, and these clients run on many threads at once. A Steam Deck
+// (AppImage) crashed with SIGSEGV inside libcurl on a worker thread.
 static std::mutex s_curlShareLocks[CURL_LOCK_DATA_LAST];
 
 static void curlShareLock(CURL*, curl_lock_data data, curl_lock_access, void*) {
@@ -66,7 +72,6 @@ static CURLSH* curlShare() {
         curl_share_setopt(sh, CURLSHOPT_UNLOCKFUNC, curlShareUnlock);
         curl_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
         curl_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
-        curl_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
         return sh;
     }();
     return share;
@@ -450,6 +455,21 @@ HttpResponse HttpClient::request(const HttpRequest& req) {
                         freshLookup ? " (looking the name up again)" : "");
     CURLcode res = curl_easy_perform(curl);
     noteDnsOutcome(hostKey, res);
+
+    // A TLS handshake that failed: once more, a moment later, without
+    // resuming a shared TLS session. Nothing was sent, so this is safe for any
+    // method. An Android log had "SSL connect error" ~50 ms into requests made
+    // a dozen at a time (library pages loading as the sidebar was crossed),
+    // the same server answering the requests around them.
+    if (res == CURLE_SSL_CONNECT_ERROR && response.body.empty()) {
+        brls::Logger::warning("HTTP: TLS handshake failed for {}; once more",
+                              redactTokensInUrl(req.url));
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        curl_easy_setopt(curl, CURLOPT_SSL_SESSIONID_CACHE, 0L);
+        res = curl_easy_perform(curl);
+        curl_easy_setopt(curl, CURLOPT_SSL_SESSIONID_CACHE, 1L);
+        noteDnsOutcome(hostKey, res);
+    }
 
     // Cleanup headers
     if (headerList) {

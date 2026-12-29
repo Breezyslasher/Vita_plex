@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <mutex>
 #include <string>
 #include <functional>
 #include <vector>
@@ -131,6 +132,9 @@ struct AppSettings {
                                           // per-library ids are "lib:<sectionKey>".
     std::string hiddenSidebarItems;       // Comma-separated built-in sidebar ids hidden via the editor
                                           // (search,livetv,downloads,library,music). Libraries use hiddenLibraries.
+    std::string userLayouts;              // The three above for each Plex Home user but the current
+                                          // one, by user uuid (Application::switchUserLayout); the
+                                          // fields above are always the current user's.
     std::string librarySortPrefs;         // Per-section sort, encoded "key=param|label;key2=..."
     bool localServerMode = false;         // Connected directly to a server address with no Plex
                                           // account (server allows this client without auth).
@@ -258,6 +262,14 @@ struct AppSettings {
     // Vita only: the song and its buttons in the quick menu's Music row,
     // through VitaPlex's quick menu plugin (bgaudio::setQuickMenuControls).
     bool vitaQuickMenuControls = true;
+    // PS4 only: a music queue playing as VitaPlex closes goes on in the
+    // PS4's own Music (quick menu) through Shell Companion's module, and is
+    // taken back as VitaPlex opens (utils/background_audio_ps4.cpp).
+    bool ps4ShellMusic = true;
+    // PS4 only: how the Music section groups that queue's songs into tiles:
+    // 0 by album, 1 by the playlist it was played from (an album's or
+    // another queue's songs keep their albums).
+    int ps4ShellGroup = 0;
     // Turn shuffle on whenever a new music queue starts. Mainly for remote
     // controllers: the framework MediaSession this app uses has no
     // onSetShuffleMode callback, so clients like Android Auto head units and
@@ -344,6 +356,17 @@ public:
     // within a few seconds, else the saved one, else a remote one that
     // answers. The saved one alone when no addresses are known.
     std::string pickStartupServerUrl();
+    // The client connected to the saved server, once, whoever asks first:
+    // the start-up restore, or the Android media browser's cold start (which
+    // can run at the same time). A second caller waits for the first and
+    // uses what it connected to. The address: pickStartupServerUrl's.
+    bool connectSavedServer();
+    // After the network changed (Android's default network: Wi-Fi, mobile,
+    // a VPN coming or going): the address in use asked again, and if it no
+    // longer answers, one picked again as at start (home, then away) and
+    // connected to. Skipped while another connect runs. Blocking: call it
+    // off the UI thread.
+    void recheckServerAddress(const std::string& why);
 
     // Plex Home user state. The master token is the account-level token
     // returned by /users/signin or /pins/{id}; it's what fetchHomeUsers
@@ -370,6 +393,10 @@ public:
     // owner, or the master token is missing, onComplete is invoked
     // immediately with no UI shown — caller proceeds normally.
     void showHomeUserPicker(std::function<void()> onComplete);
+    // A Plex Home user switch: the sidebar order and hidden libraries and
+    // sidebar items in use are kept for fromUuid, and toUuid's (or the
+    // default, the first time) put in their place.
+    void switchUserLayout(const std::string& fromUuid, const std::string& toUuid);
 
     // User info
     const std::string& getUsername() const { return m_username; }
@@ -423,6 +450,8 @@ private:
     std::string m_currentHomeUserUuid;
     std::string m_currentHomeUserTitle;
     std::string m_serverUrl;
+    std::mutex m_connectMutex;          // connectSavedServer()
+    bool m_savedServerConnected = false;
     // "L:<uri> R:<uri> X:<uri> ...": local, remote, relay (setServerAddresses).
     std::string m_serverAddresses;
     std::string m_username;

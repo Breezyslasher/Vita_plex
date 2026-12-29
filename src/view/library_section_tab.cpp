@@ -5,6 +5,7 @@
 #include "view/library_section_tab.hpp"
 #include "view/media_item_cell.hpp"
 #include "view/media_detail_view.hpp"
+#include "view/long_press_gesture.hpp"
 #include "view/filter_chip.hpp"
 #include "activity/player_activity.hpp"
 #include "app/application.hpp"
@@ -16,6 +17,7 @@
 #include "app/music_queue.hpp"
 #include "app/downloads_manager.hpp"
 #include "platform/platform.hpp"
+#include <algorithm>
 #include <cctype>
 
 namespace vitaplex {
@@ -1164,6 +1166,7 @@ void LibrarySectionTab::showAllItems() {
     m_currentPlaylistId.clear();
     m_trackListRendered = 0;
     m_trackListLoadMoreBtn = nullptr;
+    m_trackListLoadMoreLabel = nullptr;
     m_trackListScroll->setVisibility(brls::Visibility::GONE);
     syncTrackListFocus();
     m_contentGrid->setVisibility(brls::Visibility::VISIBLE);
@@ -1613,6 +1616,7 @@ void LibrarySectionTab::showPlaylistTrackList(std::vector<MediaItem>&& tracks,
     m_currentPlaylistId = playlistId;
     m_trackListRendered = 0;
     m_trackListLoadMoreBtn = nullptr;
+    m_trackListLoadMoreLabel = nullptr;
 
     // Flip visibility BEFORE updateViewModeButtons() so its focus-
     // transfer logic sees the right target (m_trackListScroll, not
@@ -1640,11 +1644,20 @@ void LibrarySectionTab::showPlaylistTrackList(std::vector<MediaItem>&& tracks,
 }
 
 void LibrarySectionTab::appendTrackListPage() {
-    // Remove existing "Load More" button
-    if (m_trackListLoadMoreBtn) {
-        m_trackListBox->removeView(m_trackListLoadMoreBtn);
-        m_trackListLoadMoreBtn = nullptr;
+    // The "Load More" button stays where it is while the page goes in above
+    // it. It used to be removed and made again here, and this runs from its
+    // own tap: the button being tapped (and focused) taken out of the list
+    // under the touch handling, which crashed an Android phone on "Load More"
+    // in a 4093-track playlist. Once nothing remains it goes, a frame later.
+    brls::Button* loadMore = m_trackListLoadMoreBtn;
+    const bool fromLoadMore = loadMore && brls::Application::getCurrentFocus() == loadMore;
+    size_t insertAt = m_trackListBox->getChildren().size();
+    if (loadMore) {
+        const auto& kids = m_trackListBox->getChildren();
+        for (size_t k = 0; k < kids.size(); k++)
+            if (kids[k] == loadMore) { insertAt = k; break; }
     }
+    brls::View* firstNewRow = nullptr;
 
     size_t end = std::min(m_trackListRendered + playlistTrackPageSize(), m_playlistTracks.size());
 
@@ -1728,21 +1741,46 @@ void LibrarySectionTab::appendTrackListPage() {
             return true;
         });
         row->addGestureRecognizer(new brls::TapGestureRecognizer(row));
+        // The track's Options menu, as every other list of tracks has it:
+        // START, a held OK on a TV remote (which borealis turns into START),
+        // and a long press on a touch screen. These rows had none, so a hold
+        // did nothing inside a playlist.
+        auto openMenu = [this, idx]() {
+            if (idx >= m_playlistTracks.size()) return;
+            const MediaItem& track = m_playlistTracks[idx];
+            if (!m_currentPlaylistId.empty() && !track.playlistItemId.empty())
+                MediaDetailView::s_extraMenuRows.push_back(
+                    {"delete-outline.png", "Remove from Playlist", "", false, false,
+                     [this, entry = track.playlistItemId, title = track.title](brls::View*) {
+                         removePlaylistTrack(entry, title);
+                         return true;
+                     }});
+            MediaDetailView::showContextMenuFor(track);
+            MediaDetailView::s_extraMenuRows.clear();   // if no menu took them
+        };
+        row->registerAction("Options", brls::ControllerButton::BUTTON_START,
+                            [openMenu](brls::View*) {
+                                openMenu();
+                                return true;
+                            });
+        row->addGestureRecognizer(new LongPressGestureRecognizer(
+            row, [openMenu](LongPressGestureStatus status) {
+                if (status.state == brls::GestureState::START) openMenu();
+            }));
 
-        m_trackListBox->addView(row);
+        m_trackListBox->addView(row, insertAt++);
+        if (!firstNewRow) firstNewRow = row;
     }
 
     m_trackListRendered = end;
 
-    // Add "Load More" button if there are remaining tracks
-    if (m_trackListRendered < m_playlistTracks.size()) {
-        size_t remaining = m_playlistTracks.size() - m_trackListRendered;
+    const size_t remaining = m_playlistTracks.size() - m_trackListRendered;
+    if (remaining > 0 && !loadMore) {
         m_trackListLoadMoreBtn = new brls::Button();
-        auto* label = new brls::Label();
-        label->setText("Load More (" + std::to_string(remaining) + " remaining)");
-        label->setFontSize(16);
-        label->setHorizontalAlign(brls::HorizontalAlign::CENTER);
-        m_trackListLoadMoreBtn->addView(label);
+        m_trackListLoadMoreLabel = new brls::Label();
+        m_trackListLoadMoreLabel->setFontSize(16);
+        m_trackListLoadMoreLabel->setHorizontalAlign(brls::HorizontalAlign::CENTER);
+        m_trackListLoadMoreBtn->addView(m_trackListLoadMoreLabel);
         m_trackListLoadMoreBtn->setMarginTop(10);
         m_trackListLoadMoreBtn->setHeight(44);
         m_trackListLoadMoreBtn->registerClickAction([this](brls::View*) {
@@ -1752,10 +1790,66 @@ void LibrarySectionTab::appendTrackListPage() {
         m_trackListLoadMoreBtn->addGestureRecognizer(new brls::TapGestureRecognizer(m_trackListLoadMoreBtn));
         m_trackListBox->addView(m_trackListLoadMoreBtn);
     }
+    if (remaining > 0 && m_trackListLoadMoreLabel)
+        m_trackListLoadMoreLabel->setText("Load More (" + std::to_string(remaining) + " remaining)");
+
+    // On from where the list was: the first new row.
+    if (fromLoadMore && firstNewRow) brls::Application::giveFocus(firstNewRow);
+
+    if (remaining == 0 && loadMore) {
+        // Nothing left: the button goes, but not under its own tap. A frame
+        // later, and only if it is still in this list (a redraw of the list,
+        // clearViews, frees it first).
+        m_trackListLoadMoreBtn = nullptr;
+        m_trackListLoadMoreLabel = nullptr;
+        if (brls::Application::getCurrentFocus() == loadMore && firstNewRow)
+            brls::Application::giveFocus(firstNewRow);
+        auto alive = m_alive;
+        brls::Box* box = m_trackListBox;
+        brls::sync([alive, box, loadMore]() {
+            if (!alive || !*alive) return;
+            for (brls::View* child : box->getChildren())
+                if (child == loadMore) { box->removeView(loadMore); return; }
+        });
+    }
 
     // Rows and the load-more button are built focusable. If the list happens to
     // be hidden right now, they must not join the focus order until it is shown.
     syncTrackListFocus();
+}
+
+// Removes a track from the playlist on the server, then from the list shown,
+// which is drawn again as far as it had been (its rows hold indices).
+void LibrarySectionTab::removePlaylistTrack(const std::string& playlistItemId,
+                                            const std::string& title) {
+    const std::string playlistId = m_currentPlaylistId;
+    std::weak_ptr<bool> aliveWeak = m_alive;
+    asyncRun([this, playlistId, playlistItemId, title, aliveWeak]() {
+        const bool ok = PlexClient::getInstance().removeFromPlaylist(playlistId, playlistItemId);
+        brls::sync([this, ok, playlistId, playlistItemId, title, aliveWeak]() {
+            auto alive = aliveWeak.lock();
+            if (!ok) {
+                brls::Application::notify("Couldn't remove " + title + " from the playlist");
+                return;
+            }
+            brls::Application::notify("Removed from playlist: " + title);
+            if (!alive || !*alive || m_currentPlaylistId != playlistId) return;
+            auto it = std::find_if(m_playlistTracks.begin(), m_playlistTracks.end(),
+                                   [&](const MediaItem& t) { return t.playlistItemId == playlistItemId; });
+            if (it == m_playlistTracks.end()) return;
+            m_playlistTracks.erase(it);
+            const size_t shown = m_trackListRendered;
+            m_trackListBox->clearViews();
+            m_trackListLoadMoreBtn = nullptr;
+            m_trackListLoadMoreLabel = nullptr;
+            m_trackListRendered = 0;
+            while (m_trackListRendered < std::min(shown, m_playlistTracks.size()))
+                appendTrackListPage();
+            if (m_playlistTracks.empty()) appendTrackListPage();
+            if (!m_trackListBox->getChildren().empty())
+                brls::Application::giveFocus(m_trackListScroll);
+        });
+    });
 }
 
 void LibrarySectionTab::performPlaylistTrackAction(size_t trackIndex) {

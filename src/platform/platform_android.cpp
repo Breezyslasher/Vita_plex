@@ -12,8 +12,10 @@
 
 #include <borealis.hpp>
 #include "utils/http_client.hpp"
+#include "app/application.hpp"
 #include "platform/paths.hpp"   // platformPath for the log file
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -557,6 +559,46 @@ Java_org_VitaPlex_app_VitaPlexActivity_nativeDeepLink(JNIEnv*, jclass) {
     brls::sync([]() {
         vitaplex::platform::invokeDeepLinkHandler();
     });
+}
+
+// Java -> native: the default network changed (NetworkMonitor.onAvailable).
+// The server address chosen at start may not answer on the new one: an
+// Android log started on mobile data through a VPN, where the home address
+// answered; when the VPN went, every request went on to the home address and
+// timed out for half an hour (Android Auto's library empty, its searches and
+// voice searches failing). A moment for the new network to settle, then the
+// address asked again (Application::recheckServerAddress).
+// Whether Android lets VitaPlex use the network now (NetworkMonitor's
+// onBlockedStatusChanged). A check made while blocked reaches nothing: an
+// Android log had access flip blocked/allowed/blocked within milliseconds in
+// the background, and each check a second later tried every address of the
+// server for nothing.
+static std::atomic<bool> s_networkAllowed{true};
+
+static void recheckServerSoon(int seconds, const char* why) {
+    std::thread([seconds, why]() {
+        std::this_thread::sleep_for(std::chrono::seconds(seconds));
+        if (!s_networkAllowed.load()) {
+            brls::Logger::debug("Server: {}, but network access is blocked; not checked", why);
+            return;
+        }
+        ::vitaplex::Application::getInstance().recheckServerAddress(why);
+    }).detach();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_VitaPlex_app_NetworkMonitor_nativeNetworkChanged(JNIEnv*, jclass) {
+    recheckServerSoon(2, "the network changed");
+}
+
+// Java -> native: Android gave VitaPlex its network back. A check made right
+// after a change while it was blocked could reach nothing (an Android log: a
+// VPN came up with the app cut off, every address "could not resolve"), so
+// the address is asked again now. Cheap when it answers: one /identity.
+extern "C" JNIEXPORT void JNICALL
+Java_org_VitaPlex_app_NetworkMonitor_nativeNetworkAccess(JNIEnv*, jclass, jboolean allowed) {
+    s_networkAllowed.store(allowed == JNI_TRUE);
+    if (allowed == JNI_TRUE) recheckServerSoon(1, "network access came back");
 }
 
 // Java -> native: one line from NetworkMonitor. Logged straight from the

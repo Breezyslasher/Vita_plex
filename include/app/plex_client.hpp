@@ -7,6 +7,7 @@
 
 #include <string>
 #include <map>
+#include <set>
 #include <string_view>
 #include <vector>
 #include <functional>
@@ -95,6 +96,9 @@ struct MediaItem {
 
     // Album subtype (album, single, ep, compilation, soundtrack, live, etc.)
     std::string subtype;
+    // Set for a track listed from a playlist: its entry there, which
+    // removing it from the playlist takes (removeFromPlaylist).
+    std::string playlistItemId;
 
     // An extra's kind, as /extras gives it: 1 trailer, 2 deleted scene,
     // 3 interview, 4 music video, 5 behind the scenes, 6 scene or featurette
@@ -660,7 +664,9 @@ public:
                                      PlayQueueContainer& result, int shuffle = 0,
                                      const std::string& key = "");
     // Retrieve an existing play queue
-    bool getPlayQueue(int playQueueID, PlayQueueContainer& result);
+    // window: items to return each side of the selected one (Plex sends a
+    // window of the queue, not all of it); 0 for the server's own.
+    bool getPlayQueue(int playQueueID, PlayQueueContainer& result, int window = 0);
     // Add items to an existing play queue (party mode / play next)
     bool addToPlayQueue(int playQueueID, const std::string& uri, bool playNext = false);
     // Clear all items from a play queue
@@ -761,11 +767,17 @@ public:
     // audio re-encoded, 2 the video too. Kept per item for the session.
     int streamFallback(const std::string& ratingKey) const;
     void setStreamFallback(const std::string& ratingKey, int level);
+    // An item not to direct play this session (played as it is it kept the
+    // player jumping about the file): asked for as a transcode, which copies
+    // what it can (a remux).
+    bool noDirectPlay(const std::string& ratingKey) const { return m_noDirectPlay.count(ratingKey) > 0; }
+    void setNoDirectPlay(const std::string& ratingKey) { m_noDirectPlay.insert(ratingKey); }
 
 private:
     bool m_playerShowsSubtitle = false;
     bool m_lastTranscodeBurnsSubtitle = false;
     std::map<std::string, int> m_streamFallback;   // streamFallback()
+    std::set<std::string> m_noDirectPlay;          // noDirectPlay()
 
     PlexClient() = default;
     ~PlexClient() = default;

@@ -28,6 +28,7 @@
 #include <borealis/core/box.hpp>
 #include <vector>
 #include <borealis/core/util.hpp>
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <functional>
@@ -384,18 +385,47 @@ float Box::getPaddingRight()
 
 View* Box::getDefaultFocus()
 {
+    // A box that isn't visible offers neither itself nor its children
+    // (borealis 82327fea: it used to offer itself when focusable).
+    if (this->getVisibility() != Visibility::VISIBLE)
+        return nullptr;
+
     // Focus ourself first
     if (this->isFocusable())
         return this;
 
-    // A box that isn't visible must not offer its children either.
-    if (getVisibility() != Visibility::VISIBLE)
-        return nullptr;
-
     if (lastFocusedView) {
-        View* view = lastFocusedView->getDefaultFocus();
-        if (view)
-            return view;
+        // The remembered view may have been recycled, detached or hidden:
+        // honor it only while every link up to us is a visible attached child.
+        bool valid = false;
+        for (View* v = lastFocusedView; v;)
+        {
+            if (v == this)
+            {
+                valid = true;
+                break;
+            }
+            if (v->getVisibility() != Visibility::VISIBLE)
+                break;
+            View* parent = v->getParent();
+            if (Box* parentBox = dynamic_cast<Box*>(parent))
+            {
+                std::vector<View*>& siblings = parentBox->getChildren();
+                if (std::find(siblings.begin(), siblings.end(), v) == siblings.end())
+                    break;
+            }
+            v = parent;
+        }
+        if (valid)
+        {
+            View* view = lastFocusedView->getDefaultFocus();
+            if (view)
+                return view;
+        }
+        else
+        {
+            lastFocusedView = nullptr;
+        }
     }
 
     // Then try default focus

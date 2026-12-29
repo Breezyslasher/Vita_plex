@@ -169,7 +169,19 @@ PlayerActivity* PlayerActivity::createWithQueue(const std::vector<MediaItem>& tr
 
         // Build URI from parent ratingKey (album/season) if available, otherwise from first track
         std::string uri;
-        if (!tracks[0].parentRatingKey.empty()) {
+        // Tracks from more than one album (an artist, a voice request): the
+        // first track's album named the lot, so the server's queue held that
+        // album only (an Android log: 12 of an artist's 13, 12 of another's
+        // 60) and was turned down. The tracks themselves are named instead
+        // (library/metadata/a,b,c), up to 200 to keep the URL a sane length.
+        bool oneParent = !tracks[0].parentRatingKey.empty();
+        for (const auto& t : tracks)
+            if (t.parentRatingKey != tracks[0].parentRatingKey) { oneParent = false; break; }
+        if (!oneParent && tracks.size() > 1 && tracks.size() <= 200) {
+            std::string keys;
+            for (const auto& t : tracks) keys += (keys.empty() ? "" : ",") + t.ratingKey;
+            uri = client.buildPlayQueueURI(keys);
+        } else if (!tracks[0].parentRatingKey.empty()) {
             uri = client.buildPlayQueueDirectoryURI(tracks[0].parentRatingKey);
         } else {
             // No container to name: right for a single track, a lie for several, which the check below catches.
@@ -191,6 +203,21 @@ PlayerActivity* PlayerActivity::createWithQueue(const std::vector<MediaItem>& tr
         }
         if (!created && playlistId.empty()) {
             created = client.createPlayQueue(uri, queueType, pq, startKey) && !pq.items.empty();
+        }
+
+        // Plex answers with a window of the queue around the current item (21
+        // of 100 on an Android log), not all of it: a queue whose total is all
+        // the tracks is asked for again with a window that holds them all.
+        if (created && (int)pq.items.size() < (int)tracks.size() &&
+            pq.playQueueTotalCount >= (int)tracks.size()) {
+            PlexClient::PlayQueueContainer whole;
+            if (client.getPlayQueue(pq.playQueueID, whole, (int)tracks.size()) &&
+                whole.items.size() > pq.items.size()) {
+                brls::Logger::info("PlayerActivity: server play queue {}: {} of {} items in its "
+                                   "answer, {} asked for again", pq.playQueueID, pq.items.size(),
+                                   pq.playQueueTotalCount, whole.items.size());
+                pq = std::move(whole);
+            }
         }
 
         // Reject a server queue holding less than was asked for; Plex sends a window, so count what arrived.
@@ -227,6 +254,10 @@ PlayerActivity* PlayerActivity::createWithQueue(const std::vector<MediaItem>& tr
             brls::Logger::info("PlayerActivity: shuffle on by default, opening on a random track");
         }
     }
+
+    // Which playlist this queue is (the PS4's Music groups a handed-over
+    // queue by it, if so set).
+    MusicQueue::getInstance().setSourcePlaylistId(playlistId);
 
     // Hand transport to MusicController while this player lives; on leave it takes over headlessly.
     MusicController::getInstance().attachForeground({
@@ -2279,6 +2310,16 @@ void PlayerActivity::updateProgress() {
         if (osp.isInitialized() && (osp.isPlaying() || osp.isPaused())) {
             if (!m_videoOsActive) setupVideoMediaSession();
             else                  publishVideoNowPlaying();
+            // Picture-in-picture in the film's own shape (its display size,
+            // anamorphic pixels included), once known and whenever it changes:
+            // it was always 16:9, so a 2.4:1 film had bars in the window.
+            const MpvPlaybackInfo& vi = osp.getPlaybackInfo();
+            if (vi.displayWidth > 0 && vi.displayHeight > 0 &&
+                (vi.displayWidth != m_pipAspectW || vi.displayHeight != m_pipAspectH)) {
+                m_pipAspectW = vi.displayWidth;
+                m_pipAspectH = vi.displayHeight;
+                pip::setVideoPlaybackState(true, m_pipAspectW, m_pipAspectH);
+            }
         }
     }
 
@@ -2466,6 +2507,9 @@ void PlayerActivity::updateProgress() {
         return;
     }
 
+    // A direct play jumping about its file: played as a remux instead.
+    if (remuxIfJumping()) return;
+
     // Skip UI updates while MPV is still loading - be gentle on Vita's limited hardware
     if (player.isLoading()) {
         return;
@@ -2591,6 +2635,35 @@ void PlayerActivity::updateProgress() {
                              posMin, posSec, durMin, durSec);
                 }
                 timeLabel->setText(timeStr);
+            }
+        }
+    }
+
+    // A transcode's clock gone wrong: restarted where it should be.
+    if (duration > 0 && !m_directPlay && !m_isLocalFile && !m_isDirectFile && !m_isQueueMode &&
+        !SyncLoungeSession::instance().isConnected() && (player.isPlaying() || player.isPaused())) {
+        const double absMs = m_transcodeBaseOffsetMs + position * 1000.0;
+        const double realDurMs = m_mediaDurationMs > 0 ? (double)m_mediaDurationMs
+                                                       : m_transcodeBaseOffsetMs + duration * 1000.0;
+        if (position >= 0.0 && absMs <= realDurMs + 30000.0) {
+            m_lastSaneAbsMs = absMs;
+            m_clockRecoverAttempts = 0;
+        } else {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - m_lastClockRecover > std::chrono::seconds(8) && m_clockRecoverAttempts < 3) {
+                m_lastClockRecover = now;
+                m_clockRecoverAttempts++;
+                const bool seekRecent = m_lastSeekTargetMs >= 0.0 &&
+                                        now - m_lastSeekAt < std::chrono::seconds(30);
+                const double at = seekRecent ? m_lastSeekTargetMs
+                                  : m_lastSaneAbsMs >= 0.0 ? m_lastSaneAbsMs
+                                                           : (double)m_transcodeBaseOffsetMs;
+                brls::Logger::warning("Player: the stream's clock reads {} s of a {} s film; "
+                                      "restarting the transcode at {} ms (attempt {}/3)",
+                                      (long)(absMs / 1000.0), (long)(realDurMs / 1000.0),
+                                      (long)at, m_clockRecoverAttempts);
+                player.showOSD("Seeking…", 1.5);
+                restartTranscodeAtMs((int)at);
             }
         }
     }
@@ -3109,8 +3182,11 @@ void PlayerActivity::setupVideoMediaSession() {
                 case T::Toggle:      togglePlayPause(); break;
                 case T::Next:        if (!playQueuedVideo()) playNextEpisode(); break;
                 case T::Previous: {
-                    double pos = MpvPlayer::getInstance().getPosition();
-                    seek(-(int)(pos + 1.0));   // restart current item
+                    // Restart the item: from where it is in the film, not in
+                    // a transcode that started partway.
+                    const double abs = m_transcodeBaseOffsetMs / 1000.0 +
+                                       MpvPlayer::getInstance().getPosition();
+                    seek(-(int)(abs + 1.0));
                     break;
                 }
                 case T::Stop:        if (m_isPlaying) togglePlayPause(); break;
@@ -3123,7 +3199,9 @@ void PlayerActivity::setupVideoMediaSession() {
         },
         [this, alive](long long ms) {
             if (!alive->load() || m_destroying) return;
-            double cur = MpvPlayer::getInstance().getPosition();
+            // The session's positions are the film's (publishVideoNowPlaying).
+            const double cur = m_transcodeBaseOffsetMs / 1000.0 +
+                               MpvPlayer::getInstance().getPosition();
             seek((int)((double)ms / 1000.0 - cur));   // absolute -> relative
             publishVideoNowPlaying();
         });
@@ -3172,8 +3250,11 @@ void PlayerActivity::publishVideoNowPlaying() {
     info.album  = m_osAlbum;
 #endif
     info.playing    = m_isPlaying;
-    info.positionMs = (long long)(p.getPosition() * 1000.0);
-    info.durationMs = (long long)(p.getDuration() * 1000.0);
+    // The film's own clock: a transcode starts at its offset (a resume, a
+    // seek's restart, a remux), and mpv counts from there. Android Auto read
+    // 4:20 for a film 20 minutes in, mpv's count since a restart at ~15:40.
+    info.positionMs = m_transcodeBaseOffsetMs + (long long)(p.getPosition() * 1000.0);
+    info.durationMs = (long long)knownDurationMs();
     info.hasNext    = !m_grandparentRatingKey.empty();  // episodes can skip ahead
     info.hasPrev    = false;
     nowplaying::update(info);
@@ -4672,6 +4753,50 @@ double PlayerActivity::knownDurationMs() const {
     return d > 0.0 ? (m_transcodeBaseOffsetMs + d * 1000.0) : 0.0;
 }
 
+// A direct play whose file keeps the player jumping about it: an Android log
+// of a 5 GB MP4 with each track stored as one block (the audio at 18 MB, the
+// video at 605 MB, at 19:55) had ffmpeg request one, then the other, over
+// and over ("stream level seek", ~0.4 s each, 2 to 3 a second): 12 s to
+// open, 72 s to start after the resume, the audio running dry every 20 s. A
+// file opening jumps a few times, a seek once or twice; 20 in 10 s is this.
+// The server's remux (a transcode that copies the streams) interleaves them.
+bool PlayerActivity::remuxIfJumping() {
+    if (!m_directPlay || m_isLocalFile || m_isDirectFile || m_isQueueMode || m_mediaKey.empty() ||
+        PlexClient::getInstance().noDirectPlay(m_mediaKey))
+        return false;
+    MpvPlayer& player = MpvPlayer::getInstance();
+    const auto now = std::chrono::steady_clock::now();
+    const int jumps = player.streamJumps();
+    if (m_jumpWindowAt == std::chrono::steady_clock::time_point{} || jumps < m_jumpWindowCount) {
+        m_jumpWindowAt = now;
+        m_jumpWindowCount = jumps;
+        return false;
+    }
+    if (now - m_jumpWindowAt < std::chrono::seconds(10)) return false;
+    const int inWindow = jumps - m_jumpWindowCount;
+    m_jumpWindowAt = now;
+    m_jumpWindowCount = jumps;
+    if (inWindow < 20) return false;
+
+    double atSec = m_pendingSeek > 0.0 ? m_pendingSeek : player.getPosition();
+    if (atSec < 0.0) atSec = 0.0;
+    const int offsetMs = (int)(atSec * 1000.0);
+    brls::Logger::warning("PlayerActivity: the file jumped {} times in 10 s played as it is "
+                          "(its tracks are far apart in it); playing it as the server's remux "
+                          "from {} ms", inWindow, offsetMs);
+    PlexClient& client = PlexClient::getInstance();
+    client.setNoDirectPlay(m_mediaKey);
+    std::string url;
+    if (!client.getTranscodeUrl(m_mediaKey, url, offsetMs)) {
+        brls::Logger::warning("PlayerActivity: no remux to be had; it plays on as it is");
+        return false;
+    }
+    m_pendingSeek = 0.0;
+    player.showOSD("Buffering…", 1.5);
+    loadServerStream(url, offsetMs);
+    return true;
+}
+
 bool PlayerActivity::restartTranscodeAtMs(int offsetMs) {
     // Restart the transcode at offsetMs: for far seeks, and to escape a corrupt stream an mpv-local seek cannot leave.
     double total = knownDurationMs();
@@ -4761,6 +4886,7 @@ bool PlayerActivity::retryFailedStream() {
 
 void PlayerActivity::loadServerStream(const std::string& url, int offsetMs) {
     m_directPlay = url.find("/transcode/universal/start") == std::string::npos;
+    m_jumpWindowAt = {};   // remuxIfJumping counts this file afresh
     m_subsAligned = false;
     if (m_directPlay) {
         m_transcodeBaseOffsetMs = 0;
@@ -4806,8 +4932,24 @@ void PlayerActivity::commitTranscodeSeek() {
 
     // The m3u8 covers [baseMs, total], so only a jump before its start or far past the play head is worth a restart.
     static constexpr double kLocalForwardMaxMs = 60000.0;  // 60 s; tune to taste
+    // Forward past what mpv has fetched is a restart too: the server may not
+    // have made that segment yet, and seeking into it in place sent an
+    // Android player's clock to 95333 s (the HLS demuxer's timestamps
+    // wrapped: "m3u8 list sequence may have been wrapped") 57 s into a film.
+    const double aheadMs = player.getCacheAhead() * 1000.0;
+#ifdef __vita__
+    // The Vita plays video with mpv's cache off (memory): nothing is held
+    // ahead, so this would restart every skip; it keeps the 60 s rule only.
+    const bool pastFetched = false;
+#else
+    const bool pastFetched = target > curAbs && (target - curAbs) > aheadMs - 1000.0;
+#endif
     bool mustRestart = (target < baseMs) ||
-                       ((target - curAbs) > kLocalForwardMaxMs);
+                       ((target - curAbs) > kLocalForwardMaxMs) || pastFetched;
+    m_lastSeekTargetMs = target;
+    m_lastSeekAt = std::chrono::steady_clock::now();
+    brls::Logger::info("Player: seek to {} ms from {} ms ({} ms fetched ahead): {}", (long)target,
+                       (long)curAbs, (long)aheadMs, mustRestart ? "restart the transcode" : "in place");
 
     if (!mustRestart) {
         player.seekTo(std::max(0.0, (target - baseMs) / 1000.0));

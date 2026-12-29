@@ -18,13 +18,17 @@ see which one it was derived from.
 
 | Patch | Target in submodule | Rebased onto |
 | --- | --- | --- |
-| `brls_application.cpp` | `library/lib/core/application.cpp` | `b298947c6d2f` |
-| `brls_application.hpp` | `library/include/borealis/core/application.hpp` | `e5136ab978a7` |
+| `brls_application.cpp` | `library/lib/core/application.cpp` | `30141c3e` |
+| `brls_application.hpp` | `library/include/borealis/core/application.hpp` | `30141c3e` |
 | `fontstash.h` | `library/include/borealis/extern/nanovg/fontstash.h` | `fac8e7ff747b` |
 | `nanovg.c` | `library/lib/extern/nanovg/nanovg.c` | `67d78a113eb8` |
-| `glfw_input.cpp` | `library/lib/platforms/glfw/glfw_input.cpp` | `0303fe7ff01c` |
+| `glfw_input.cpp` | `library/lib/platforms/glfw/glfw_input.cpp` | `77e1cc07` |
 | `glfw_platform.cpp` | `library/lib/platforms/glfw/glfw_platform.cpp` | `bdbc2506823d` |
-| `psv_platform.cpp` | `library/lib/platforms/psv/psv_platform.cpp` | `bdbc2506823d` |
+| `brls_view.cpp` | `library/lib/core/view.cpp` | `30141c3e` |
+| `brls_box.cpp` | `library/lib/core/box.cpp` | `30141c3e` |
+| `brls_thread.cpp` | `library/lib/core/thread.cpp` | `30141c3e` |
+| `brls_hint.cpp` | `library/lib/views/hint.cpp` | `77e1cc07` |
+| `psv_platform.cpp` | `library/lib/platforms/psv/psv_platform.cpp` | `30141c3e` |
 
 A base older than the submodule pointer is not automatically stale: it only
 matters if upstream has since touched that file. Six of the seven above sit on

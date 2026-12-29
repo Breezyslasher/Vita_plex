@@ -85,6 +85,12 @@ void Threading::async(const std::function<void()>& task)
     m_async_tasks.push_back(task);
 }
 
+void Threading::clearPendingSyncTasks()
+{
+    std::lock_guard<std::mutex> guard(m_sync_mutex);
+    m_sync_functions.clear();
+}
+
 size_t Threading::delay(long milliseconds, const std::function<void()>& func)
 {
     std::lock_guard<std::mutex> guard(m_delay_mutex);

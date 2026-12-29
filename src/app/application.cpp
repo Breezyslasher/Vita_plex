@@ -4,6 +4,7 @@
 
 #include "utils/frame_profiler.hpp"
 #include "app/application.hpp"
+#include "utils/background_audio.hpp"
 #include "utils/hang_watch.hpp"
 #include "app/video_background.hpp"
 #include "app/plex_client.hpp"
@@ -22,6 +23,8 @@
 #include <cmath>
 #include <memory>
 #include <algorithm>
+#include <cctype>
+#include <map>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -103,10 +106,9 @@ void Application::run() {
         brls::Logger::info("Restoring saved session{}...",
                            isLoggedIn() ? "" : " (local server, no account)");
         // Verify connection and go to main
-        PlexClient::getInstance().setAuthToken(m_authToken);
         // Use connectToServer to properly initialize (including Live TV check).
         // The address: a home network one first when the server has one.
-        if (PlexClient::getInstance().connectToServer(pickStartupServerUrl())) {
+        if (connectSavedServer()) {
             brls::Logger::info("Restored session and connected to server");
             // Bidirectional sync: push local offline progress, pull server
             // progress. Off the UI thread: one request a download held the
@@ -203,6 +205,36 @@ std::string firstToAnswer(const std::vector<std::string>& urls, int timeoutSec) 
 
 }  // namespace
 
+void Application::recheckServerAddress(const std::string& why) {
+    std::unique_lock<std::mutex> lock(m_connectMutex, std::try_to_lock);
+    if (!lock.owns_lock() || !m_savedServerConnected) return;
+    PlexClient& client = PlexClient::getInstance();
+    const std::string current = client.getServerUrl();
+    if (current.empty()) return;
+    if (!firstToAnswer({current}, 4).empty()) {
+        brls::Logger::debug("Server: {}; {} still answers", why, current);
+        return;
+    }
+    const std::string url = pickStartupServerUrl();
+    if (url.empty() || url == current) {
+        brls::Logger::warning("Server: {}; {} no longer answers, and no other address does",
+                              why, current);
+        return;
+    }
+    brls::Logger::info("Server: {}; {} no longer answers, connecting to {}", why, current, url);
+    // A failed connect leaves the client where it was (connectToServer).
+    client.connectToServer(url);
+}
+
+bool Application::connectSavedServer() {
+    std::lock_guard<std::mutex> lock(m_connectMutex);
+    PlexClient& client = PlexClient::getInstance();
+    if (m_savedServerConnected && !client.getServerUrl().empty()) return true;
+    client.setAuthToken(m_authToken);
+    m_savedServerConnected = client.connectToServer(pickStartupServerUrl());
+    return m_savedServerConnected;
+}
+
 std::string Application::pickStartupServerUrl() {
     std::vector<std::string> local, remote, relay;
     size_t at = 0;
@@ -241,6 +273,9 @@ std::string Application::pickStartupServerUrl() {
 }
 
 void Application::shutdown() {
+    // PS4: a music queue playing goes on in the shell's player, first, while
+    // the player still has it. No-op elsewhere.
+    bgaudio::handOverOnExit();
     // A video playing on with its player left: stopped, its place saved.
     VideoBackground::getInstance().stop();
     DownloadsManager::getInstance().noteAppClosing();
@@ -251,6 +286,97 @@ void Application::shutdown() {
 
 void Application::pushLoginActivity() {
     brls::Application::pushActivity(new LoginActivity());
+}
+
+namespace {
+
+// userLayouts: "uuid=hidden|order|items;uuid2=..." with % ; | = escaped in
+// each part, as the lists themselves hold commas and colons ("lib:4").
+std::string layoutEscape(const std::string& s) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : s) {
+        if (c == '%' || c == ';' || c == '|' || c == '=') {
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 15];
+        } else {
+            out += (char)c;
+        }
+    }
+    return out;
+}
+
+std::string layoutUnescape(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '%' && i + 2 < s.size() && std::isxdigit((unsigned char)s[i + 1]) &&
+            std::isxdigit((unsigned char)s[i + 2])) {
+            out += (char)std::stoi(s.substr(i + 1, 2), nullptr, 16);
+            i += 2;
+        } else {
+            out += s[i];
+        }
+    }
+    return out;
+}
+
+struct UserLayout {
+    std::string hiddenLibraries, sidebarOrder, hiddenSidebarItems;
+};
+
+std::map<std::string, UserLayout> parseUserLayouts(const std::string& all) {
+    std::map<std::string, UserLayout> out;
+    size_t at = 0;
+    while (at < all.size()) {
+        size_t end = all.find(';', at);
+        if (end == std::string::npos) end = all.size();
+        const std::string entry = all.substr(at, end - at);
+        at = end + 1;
+        const size_t eq = entry.find('=');
+        if (eq == std::string::npos || eq == 0) continue;
+        std::vector<std::string> parts;
+        size_t p = eq + 1;
+        while (true) {
+            const size_t bar = entry.find('|', p);
+            parts.push_back(layoutUnescape(entry.substr(p, bar == std::string::npos ? std::string::npos
+                                                                                   : bar - p)));
+            if (bar == std::string::npos) break;
+            p = bar + 1;
+        }
+        parts.resize(3);
+        out[layoutUnescape(entry.substr(0, eq))] = {parts[0], parts[1], parts[2]};
+    }
+    return out;
+}
+
+std::string joinUserLayouts(const std::map<std::string, UserLayout>& layouts) {
+    std::string out;
+    for (const auto& [uuid, l] : layouts) {
+        if (!out.empty()) out += ';';
+        out += layoutEscape(uuid) + "=" + layoutEscape(l.hiddenLibraries) + "|" +
+               layoutEscape(l.sidebarOrder) + "|" + layoutEscape(l.hiddenSidebarItems);
+    }
+    return out;
+}
+
+}  // namespace
+
+void Application::switchUserLayout(const std::string& fromUuid, const std::string& toUuid) {
+    if (fromUuid == toUuid) return;
+    auto layouts = parseUserLayouts(m_settings.userLayouts);
+    if (!fromUuid.empty())
+        layouts[fromUuid] = {m_settings.hiddenLibraries, m_settings.sidebarOrder,
+                             m_settings.hiddenSidebarItems};
+    const auto it = layouts.find(toUuid);
+    const UserLayout next = it != layouts.end() ? it->second : UserLayout{};
+    brls::Logger::info("Home user switch: {} sidebar and hidden libraries",
+                       it != layouts.end() ? "their own" : "the default (none saved yet)");
+    m_settings.hiddenLibraries = next.hiddenLibraries;
+    m_settings.sidebarOrder = next.sidebarOrder;
+    m_settings.hiddenSidebarItems = next.hiddenSidebarItems;
+    if (it != layouts.end()) layouts.erase(it);   // the current user's live in the fields
+    m_settings.userLayouts = joinUserLayouts(layouts);
 }
 
 void Application::showHomeUserPicker(std::function<void()> onComplete) {
@@ -293,8 +419,15 @@ void Application::showHomeUserPicker(std::function<void()> onComplete) {
     // handler and returning success so the picker can flash the PIN dots on a
     // wrong PIN. Plex Home /switch is a quick call; keep it synchronous as
     // before. Presentation lives in view/home_user_picker.hpp.
-    auto trySwitch = [switched](const HomeUser& user, const std::string& pin) -> bool {
+    // Whose the layout in use is: the current user's, or the Home owner's
+    // when nobody has switched yet (the account signed in is the owner).
+    std::string ownerUuid;
+    for (const auto& u : users)
+        if (u.admin) ownerUuid = u.uuid;
+    auto trySwitch = [switched, ownerUuid](const HomeUser& user, const std::string& pin) -> bool {
         Application& app = Application::getInstance();
+        const std::string fromUuid =
+            app.getCurrentHomeUserUuid().empty() ? ownerUuid : app.getCurrentHomeUserUuid();
         std::string newToken;
         if (!PlexClient::getInstance().switchHomeUser(
                 app.getMasterAuthToken(), user.uuid, pin, newToken)) {
@@ -306,6 +439,9 @@ void Application::showHomeUserPicker(std::function<void()> onComplete) {
         PlexClient::getInstance().useHomeUserTokens(newToken);
         app.setCurrentHomeUserUuid(user.uuid);
         app.setCurrentHomeUserTitle(user.title);
+        // Each user's own sidebar and hidden libraries (rebuildSidebar below
+        // draws them).
+        app.switchUserLayout(fromUuid, user.uuid);
         app.saveSettings();
         // Say which account every request from here on belongs to. A non-owner
         // is refused by the endpoints Plex scopes to the server owner, so a log
@@ -619,6 +755,7 @@ bool Application::loadSettings() {
     m_settings.hiddenLibraries = extractString("hiddenLibraries");
     m_settings.sidebarOrder    = extractString("sidebarOrder");
     m_settings.hiddenSidebarItems = extractString("hiddenSidebarItems");
+    m_settings.userLayouts = extractString("userLayouts");
     m_settings.librarySortPrefs = extractString("librarySortPrefs");
     m_settings.localServerMode = extractBool("localServerMode", false);
     m_settings.lastHadLiveTV = extractBool("lastHadLiveTV", false);
@@ -746,6 +883,11 @@ bool Application::loadSettings() {
     m_settings.vitaOfflineSkip = extractBool("vitaOfflineSkip", true);
     m_settings.vitaDownloadsAfterLeaving = extractBool("vitaDownloadsAfterLeaving", true);
     m_settings.vitaQuickMenuControls = extractBool("vitaQuickMenuControls", true);
+    m_settings.ps4ShellMusic = extractBool("ps4ShellMusic", true);
+    if (content.find("\"ps4ShellGroup\":") != std::string::npos) {
+        const int group = extractInt("ps4ShellGroup");
+        if (group == 0 || group == 1) m_settings.ps4ShellGroup = group;
+    }
     m_settings.musicShuffleDefault = extractBool("musicShuffleDefault", false);
 
     // Live TV / DVR settings
@@ -858,6 +1000,7 @@ bool Application::saveSettings() {
     json += "  \"hiddenLibraries\": \"" + esc(m_settings.hiddenLibraries) + "\",\n";
     json += "  \"sidebarOrder\": \"" + esc(m_settings.sidebarOrder) + "\",\n";
     json += "  \"hiddenSidebarItems\": \"" + esc(m_settings.hiddenSidebarItems) + "\",\n";
+    json += "  \"userLayouts\": \"" + esc(m_settings.userLayouts) + "\",\n";
     json += "  \"librarySortPrefs\": \"" + esc(m_settings.librarySortPrefs) + "\",\n";
     json += "  \"localServerMode\": " + b(m_settings.localServerMode) + ",\n";
     json += "  \"lastHadLiveTV\": " + b(m_settings.lastHadLiveTV) + ",\n";
@@ -901,6 +1044,8 @@ bool Application::saveSettings() {
     json += "  \"backgroundVideo\": " + b(m_settings.backgroundVideo) + ",\n";
     json += "  \"vitaOutsideMusic\": " + std::to_string(m_settings.vitaOutsideMusic) + ",\n";
     json += "  \"vitaOfflineSkip\": " + b(m_settings.vitaOfflineSkip) + ",\n";
+    json += "  \"ps4ShellMusic\": " + b(m_settings.ps4ShellMusic) + ",\n";
+    json += "  \"ps4ShellGroup\": " + std::to_string(m_settings.ps4ShellGroup) + ",\n";
     json += "  \"vitaDownloadsAfterLeaving\": " + b(m_settings.vitaDownloadsAfterLeaving) + ",\n";
     json += "  \"vitaQuickMenuControls\": " + b(m_settings.vitaQuickMenuControls) + ",\n";
     json += "  \"musicShuffleDefault\": " + b(m_settings.musicShuffleDefault) + ",\n";

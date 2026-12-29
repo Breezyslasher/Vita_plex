@@ -47,6 +47,7 @@
 #endif
 #ifdef __PS4__
 #include "utils/ps4_install.hpp"
+#include "utils/background_audio.hpp"
 #endif
 #if defined(__linux__) && !defined(ANDROID)
 #include <unistd.h>       // readlink, access, fork, setsid, execl/execlp, _exit
@@ -917,7 +918,16 @@ void startInstall(const ReleaseInfo rel) {
             // Check it's installed BEFORE launching: launching a title that
             // isn't there pops a system "Cannot start the application"
             // (CE-40841-7) dialog, which the user would see mid-update.
-            if (ps4::isUpdaterInstalled() && ps4::launchUpdater(err) == 0) {
+            // Shell Companion's module first (GoldHEN): the shell installs the
+            // pkg over VitaPlex once it has gone and starts it again, with no
+            // helper app and no uninstall. Without it, the helper below.
+            if (bgaudio::ps4InstallUpdate(path)) {
+                brls::sync([ui]() {
+                    if (!ui->dismissed->load()) stepDone(ui->install, "Handed to the PS4");
+                });
+                // The shell waits only 3 s for VitaPlex to have gone.
+                finishInstall(ui, []() { ps4HandoffExit(); });
+            } else if (ps4::isUpdaterInstalled() && ps4::launchUpdater(err) == 0) {
                 brls::sync([ui]() {
                     if (!ui->dismissed->load()) stepDone(ui->install, "Handed to updater");
                 });

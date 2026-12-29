@@ -614,23 +614,41 @@ bool MpvPlayer::init() {
         mpv_set_option_string(m_mpv, "cache", "no");
     }
 #elif defined(__ANDROID__)
-    // Android/Android TV: larger buffers to prevent stutter from network jitter
+    // Android/Android TV: larger buffers to prevent stutter from network jitter.
+    // A minute ahead: a skip in a transcode seeks in place only within what
+    // is fetched (PlayerActivity::commitTranscodeSeek), else the transcode
+    // restarts, which takes seconds; with 10 s every 10 s skip restarted it.
     mpv_set_option_string(m_mpv, "cache", "yes");
-    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "32MiB");
+    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "64MiB");
     mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
-    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "10");
-    mpv_set_option_string(m_mpv, "cache-secs", "10");
+    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "60");
+    mpv_set_option_string(m_mpv, "cache-secs", "60");
 #elif defined(__PS4__)
-    // PS4: larger buffers for smooth streaming
+    // PS4: larger buffers for smooth streaming.
+    // A minute ahead: a skip in a transcode seeks in place only within what
+    // is fetched (PlayerActivity::commitTranscodeSeek), else the transcode
+    // restarts, which takes seconds; with 10 s every 10 s skip restarted it.
+    mpv_set_option_string(m_mpv, "cache", "yes");
+    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "64MiB");
+    mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
+    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "60");
+    mpv_set_option_string(m_mpv, "cache-secs", "60");
+#elif defined(__SWITCH__)
+    // Switch: a minute ahead too (see Android), in less memory: a homebrew
+    // running as an applet has a few hundred MB in all.
     mpv_set_option_string(m_mpv, "cache", "yes");
     mpv_set_option_string(m_mpv, "demuxer-max-bytes", "32MiB");
-    mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
-    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "10");
-    mpv_set_option_string(m_mpv, "cache-secs", "10");
+    mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "8MiB");
+    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "60");
+    mpv_set_option_string(m_mpv, "cache-secs", "60");
 #else
+    // Desktop: a minute ahead (see Android). 4 MiB held only a few seconds
+    // of a transcode, so every skip restarted it.
     mpv_set_option_string(m_mpv, "cache", "yes");
-    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "4MiB");
-    mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "2MiB");
+    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "64MiB");
+    mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
+    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "60");
+    mpv_set_option_string(m_mpv, "cache-secs", "60");
 #endif
 
     // Resume a dropped HTTP connection instead of reporting end-of-stream.
@@ -1635,6 +1653,14 @@ bool MpvPlayer::isSeekable() const {
     return flag != 0;
 }
 
+double MpvPlayer::getCacheAhead() const {
+    if (!m_mpv) return 0.0;
+    double ahead = 0.0;
+    CallNote note(this, "getCacheAhead");
+    if (mpv_get_property(m_mpv, "demuxer-cache-duration", MPV_FORMAT_DOUBLE, &ahead) < 0) return 0.0;
+    return ahead > 0.0 ? ahead : 0.0;
+}
+
 double MpvPlayer::getDuration() const {
     if (!m_mpv) return 0.0;
 
@@ -1816,6 +1842,9 @@ void MpvPlayer::eventMainLoop() {
                     // An HLS segment given up on (see segmentsFailed()).
                     if (text.find("failed too many times, skipping") != std::string::npos)
                         m_segmentsFailed.fetch_add(1);
+                    // A jump in a file played as it is (see streamJumps()).
+                    if (text.find("stream level seek") != std::string::npos)
+                        m_streamJumps.fetch_add(1);
                     if (msg->log_level <= MPV_LOG_LEVEL_ERROR) {
                         brls::Logger::error("mpv {}: {}", msg->prefix, text);
                     } else if (msg->log_level <= MPV_LOG_LEVEL_WARN) {
@@ -1848,6 +1877,7 @@ void MpvPlayer::eventMainLoop() {
             case MPV_EVENT_START_FILE:
                 brls::Logger::debug("MpvPlayer: EVENT_START_FILE");
                 m_segmentsFailed.store(0);
+                m_streamJumps.store(0);
                 setState(MpvPlayerState::LOADING);
                 break;
 

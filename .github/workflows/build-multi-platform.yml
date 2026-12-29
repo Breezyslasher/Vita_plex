@@ -708,7 +708,7 @@ jobs:
         run: |
           mkdir -p build-sc
           curl -fsSL --retry 4 --retry-all-errors -o build-sc/shell_companion.suprx \
-            "https://github.com/Breezyslasher/vita-shell-companion/releases/download/$SC_TAG/shell_companion.suprx"
+            "https://github.com/Breezyslasher/playstation-shell-companion/releases/download/$SC_TAG/shell_companion.suprx"
           ls -l build-sc/shell_companion.suprx
 
       - name: Build
@@ -1589,11 +1589,31 @@ jobs:
             [ -s "$f" ] || fetch "$BASE_URL/ps4-openorbis-${pkg}-any.pkg.tar.gz" "$f"
           done
           pacman --noconfirm -U portlib-cache/*.pkg.tar.gz
+      - name: Fetch Shell Companion (PS4)
+        # Music after VitaPlex closes; the build goes on without it if the
+        # release cannot be had.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          sh scripts/fetch_shell_companion_ps4.sh || \
+            echo "::warning::Shell Companion PS4 could not be fetched; building without music after closing"
       - name: Build
         env:
           OPENORBIS: /opt/pacbrew/ps4/openorbis
         run: |
-          cmake -B build -DPLATFORM_PS4=ON \
+          # PacBrew's toolchain keeps CMAKE_<LANG>_LINKER_WRAPPER_FLAG empty
+          # with variable_watch(... reset_linker_wrapper_flag), and CMake now
+          # and then calls that watch with garbage during generate ("Syntax
+          # error ... CMakeLists.txt:9223372036854775807"), failing the build
+          # at random. A copy without the watch is used; CMakeLists.txt sets
+          # the flags empty after project() instead.
+          TC="$OPENORBIS/cmake/ps4.cmake"
+          TC_ARG=""
+          if grep -q 'variable_watch(.*reset_linker_wrapper_flag)' "$TC"; then
+            sed '/variable_watch(.*reset_linker_wrapper_flag)/d' "$TC" > "$OPENORBIS/cmake/ps4-nowatch.cmake"
+            TC_ARG="-DCMAKE_TOOLCHAIN_FILE=$OPENORBIS/cmake/ps4-nowatch.cmake"
+          fi
+          cmake -B build -DPLATFORM_PS4=ON $TC_ARG \
             -DAPP_VERSION=${{ needs.resolve-version.outputs.version_number }} \
             -DAPP_DISPLAY_VERSION="${{ needs.resolve-version.outputs.version }}"
           cmake --build build

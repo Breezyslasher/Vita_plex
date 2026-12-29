@@ -21,6 +21,7 @@ limitations under the License.
 #include <psp2/power.h>
 #include <psp2/registrymgr.h>
 #include <psp2/system_param.h>
+#include <arpa/inet.h>
 #include <sys/unistd.h>
 
 #include <psp2/kernel/threadmgr.h>
@@ -296,6 +297,28 @@ std::string PsvPlatform::getIpAddress()
     if (ret < 0)
         return "-";
     return std::string { info.ip_address };
+}
+
+std::vector<in_addr> PsvPlatform::getBroadcastAddress()
+{
+    SceNetCtlInfo ipInfo {};
+    if (sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_IP_ADDRESS, &ipInfo) < 0)
+        return {};
+    SceNetCtlInfo maskInfo {};
+    if (sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_NETMASK, &maskInfo) < 0)
+        return {};
+
+    struct in_addr ipAddr, maskAddr;
+    if (inet_aton(ipInfo.ip_address, &ipAddr) == 0 || inet_aton(maskInfo.netmask, &maskAddr) == 0)
+        return {};
+    if (ipAddr.s_addr == 0 || ipAddr.s_addr == htonl(INADDR_LOOPBACK))
+        return {};
+
+    struct in_addr bcast;
+    bcast.s_addr = ipAddr.s_addr | ~maskAddr.s_addr;
+    if (bcast.s_addr == htonl(INADDR_BROADCAST) || bcast.s_addr == 0)
+        return {};
+    return { bcast };
 }
 
 std::string PsvPlatform::getDnsServer()
