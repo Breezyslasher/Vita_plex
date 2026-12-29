@@ -152,6 +152,11 @@ bool init() {
     // SIGPIPE on the next write, and its default action ends the process:
     // the PS4's CE-34878-0. Every writer here checks for the error instead.
     signal(SIGPIPE, SIG_IGN);
+    // A system call the kernel does not have raises SIGSYS, which also ends
+    // the process. Shell Companion's client calls GoldHEN's (500) to step out
+    // of the sandbox; without GoldHEN that is such a call, and VitaPlex is to
+    // go on without the plugin, the call failing, rather than end.
+    signal(SIGSYS, SIG_IGN);
 
     if (!::vitaplex::HttpClient::globalInit()) {
         brls::Logger::error("Failed to initialize curl");

@@ -89,6 +89,16 @@ endif()
 
 project(VitaPlex VERSION 1.0.0 LANGUAGES C CXX)
 
+# PS4: what the toolchain's reset_linker_wrapper_flag watch did (CI builds with
+# a copy of the toolchain without it, as CMake sometimes called that watch with
+# garbage and failed the build): the linker is called directly, so LINKER:
+# options take no -Xlinker / -Wl, wrapper.
+if(PLATFORM_PS4)
+    set(CMAKE_ASM_LINKER_WRAPPER_FLAG "")
+    set(CMAKE_C_LINKER_WRAPPER_FLAG "")
+    set(CMAKE_CXX_LINKER_WRAPPER_FLAG "")
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -frtti -fexceptions")
