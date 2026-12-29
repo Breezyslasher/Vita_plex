@@ -4672,7 +4672,22 @@ bool PlexClient::fetchLiveTVChannels(std::vector<LiveTVChannel>& channels) {
 
     // Official API: GET /livetv/epg/channels?lineup={lineupUri}
     // Returns Channel array with: callSign, identifier, channelVcn, hd, thumb, title, key
-    if (!m_lineupUri.empty()) {
+    //
+    // Refused (403) to a Home user who is not the server owner, even one
+    // allowed Live TV: an Android log had it take 3 s each time for Gene
+    // before the provider's own list below gave all 46 channels. Once
+    // refused for a user's token, not asked again this session.
+    static std::mutex s_epgRefusedLock;
+    static std::set<std::string> s_epgRefusedTokens;
+    bool epgRefused;
+    {
+        std::lock_guard<std::mutex> lk(s_epgRefusedLock);
+        epgRefused = s_epgRefusedTokens.count(m_authToken) > 0;
+    }
+    if (epgRefused)
+        brls::Logger::debug("fetchLiveTVChannels: /livetv/epg/channels refused this user before; "
+                            "the provider's list");
+    if (!m_lineupUri.empty() && !epgRefused) {
         std::string url = buildApiUrl("/livetv/epg/channels");
         url += "&lineup=" + HttpClient::urlEncode(m_lineupUri);
         req.url = url;
@@ -4761,6 +4776,10 @@ bool PlexClient::fetchLiveTVChannels(std::vector<LiveTVChannel>& channels) {
             // fallback below, which has no logos and no real channel titles.
             brls::Logger::warning("fetchLiveTVChannels: /livetv/epg/channels returned HTTP {} ({} bytes)",
                                   resp.statusCode, resp.body.length());
+            if (resp.statusCode == 403) {
+                std::lock_guard<std::mutex> lk(s_epgRefusedLock);
+                s_epgRefusedTokens.insert(m_authToken);
+            }
         }
     }
 
