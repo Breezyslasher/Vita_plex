@@ -377,8 +377,12 @@ void playMedia(const std::map<std::string, std::string>& q) {
 
 void stopPlayback() {
     brls::sync([] {
+        // Music: stopped first, or leaving the player would only send it to
+        // the background (the background-music setting), still playing.
+        nowplaying::Info info;
+        if (!nowplaying::lastInfo(info) || info.music)
+            nowplaying::dispatchTransport(nowplaying::Transport::Stop);
         if (PlayerActivity::isActive()) brls::Application::popActivity(brls::TransitionAnimation::NONE);
-        else nowplaying::dispatchTransport(nowplaying::Transport::Stop);
     });
 }
 
