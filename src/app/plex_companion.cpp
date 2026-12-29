@@ -40,6 +40,8 @@ static const Socket kNoSocket = INVALID_SOCKET;
 static void closeSocket(Socket s) { closesocket(s); }
 #else
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -682,7 +684,48 @@ void gdmSend(const std::string& message, const char* host, int port) {
     sendto(g_gdmSock, message.data(), (int)message.size(), 0, (sockaddr*)&to, sizeof(to));
 }
 
-void gdmHello() { gdmSend("HELLO * HTTP/1.0\r\n" + gdmData(), kGdmGroup, kGdmHelloPort); }
+// This machine's IPv4 addresses, loopback left out: the discovery group is
+// joined, and HELLO sent, on each, not only on the default route's (a PC with
+// Docker, a VPN or both Wi-Fi and Ethernet).
+std::vector<in_addr> localAddresses() {
+    std::vector<in_addr> out;
+#ifdef _WIN32
+    char host[256] = {0};
+    addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_INET;
+    if (gethostname(host, sizeof(host) - 1) == 0 && getaddrinfo(host, nullptr, &hints, &res) == 0) {
+        for (addrinfo* a = res; a; a = a->ai_next) {
+            const in_addr ip = ((sockaddr_in*)a->ai_addr)->sin_addr;
+            if ((ntohl(ip.s_addr) >> 24) != 127) out.push_back(ip);
+        }
+        freeaddrinfo(res);
+    }
+#else
+    ifaddrs* list = nullptr;
+    if (getifaddrs(&list) == 0) {
+        for (ifaddrs* i = list; i; i = i->ifa_next) {
+            if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+            if ((i->ifa_flags & IFF_LOOPBACK) || !(i->ifa_flags & IFF_UP)) continue;
+            out.push_back(((sockaddr_in*)i->ifa_addr)->sin_addr);
+        }
+        freeifaddrs(list);
+    }
+#endif
+    return out;
+}
+
+void gdmHello(const std::string& kind = "HELLO") {
+    const std::string message = kind + " * HTTP/1.0\r\n" + gdmData();
+    const auto addrs = localAddresses();
+    if (addrs.empty()) {
+        gdmSend(message, kGdmGroup, kGdmHelloPort);
+        return;
+    }
+    for (const in_addr& ip : addrs) {
+        setsockopt(g_gdmSock, IPPROTO_IP, IP_MULTICAST_IF, (const char*)&ip, sizeof(ip));
+        gdmSend(message, kGdmGroup, kGdmHelloPort);
+    }
+}
 
 void gdmLoop() {
     gdmHello();
@@ -762,8 +805,16 @@ bool openSockets() {
         }
         ip_mreq mreq{};
         inet_pton(AF_INET, kGdmGroup, &mreq.imr_multiaddr);
-        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-        setsockopt(g_gdmSock, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char*)&mreq, sizeof(mreq));
+        int joined = 0;
+        for (const in_addr& ip : localAddresses()) {
+            mreq.imr_interface = ip;
+            if (setsockopt(g_gdmSock, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char*)&mreq, sizeof(mreq)) == 0)
+                joined++;
+        }
+        if (!joined) {
+            mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+            setsockopt(g_gdmSock, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char*)&mreq, sizeof(mreq));
+        }
         const unsigned char ttl = 4;
         setsockopt(g_gdmSock, IPPROTO_IP, IP_MULTICAST_TTL, (const char*)&ttl, sizeof(ttl));
 #ifdef _WIN32
@@ -793,7 +844,7 @@ void start() {
 void stop() {
     if (!g_running) return;
     if (g_gdmSock != kNoSocket)
-        gdmSend("BYE * HTTP/1.0\r\n" + gdmData(), kGdmGroup, kGdmHelloPort);
+        gdmHello("BYE");
     g_running = false;
     wakeTimeline();
     g_timelineCv.notify_all();
