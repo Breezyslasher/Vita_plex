@@ -1658,13 +1658,11 @@ View::~View()
         }
     }
 
-    // Focus sanity check
-    if (Application::getCurrentFocus() == this)
-        Application::giveFocus(nullptr);
-    // VitaPlex patch: nor kept to be given the focus back later.
-    Application::forgetFocus(this);
-
-    Application::tryDeinitFirstResponder(this);
+    // Drop every application reference to this view (borealis 30141c3e:
+    // giveFocus(nullptr), used here before, does nothing, so a focused view
+    // being freed stayed the focus, a dangling pointer). Forgets it in the
+    // focus stack too (VitaPlex's forgetFocus) and as first responder.
+    Application::onViewDestroyed(this);
     for (GestureRecognizer* recognizer : this->gestureRecognizers)
         delete recognizer;
 
