@@ -74,6 +74,34 @@ public final class NetworkMonitor {
     // Package-visible so the music service can put its own story in the same
     // log: whether it is running in the foreground is what decides if Android
     // lets a backgrounded VitaPlex use the network.
+    private static android.net.wifi.WifiManager.MulticastLock sMulticastLock;
+
+    // Casting from the Plex apps (app/plex_companion.hpp): Wi-Fi hands an app
+    // the discovery messages (multicast to 239.0.0.250) only while it holds
+    // this lock. Called from native code, on and off with the setting.
+    public static synchronized void setMulticast(boolean on) {
+        try {
+            if (on) {
+                if (sMulticastLock == null) {
+                    Context ctx = VitaPlexActivity.getAppContext();
+                    if (ctx == null) return;
+                    android.net.wifi.WifiManager wifi = (android.net.wifi.WifiManager)
+                        ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                    if (wifi == null) return;
+                    sMulticastLock = wifi.createMulticastLock("VitaPlex cast");
+                    sMulticastLock.setReferenceCounted(false);
+                }
+                if (!sMulticastLock.isHeld()) sMulticastLock.acquire();
+                log("multicast lock held (casting from the Plex apps)");
+            } else if (sMulticastLock != null && sMulticastLock.isHeld()) {
+                sMulticastLock.release();
+                log("multicast lock released");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "multicast lock", t);
+        }
+    }
+
     static void log(String line) {
         Log.i(TAG, line);
         try {

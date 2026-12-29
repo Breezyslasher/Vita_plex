@@ -611,6 +611,9 @@ else()
     add_executable(${PROJECT_NAME} ${APP_SOURCES})
 endif()
 
+# Casting from the Plex apps (src/app/plex_companion.cpp), on every platform.
+target_compile_definitions(${PROJECT_NAME} PRIVATE VITAPLEX_COMPANION=1)
+
 if(WIN32)
     # Link the GUI subsystem instead of the console one. Windows gives every
     # console-subsystem process a console window, which is the black terminal
@@ -1218,8 +1221,6 @@ elseif(PLATFORM_IOS OR PLATFORM_TVOS)
 elseif(PLATFORM_DESKTOP)
     find_package(Threads REQUIRED)
     target_link_libraries(${PROJECT_NAME} Threads::Threads)
-    # Casting from the Plex apps (src/app/plex_companion.cpp).
-    target_compile_definitions(${PROJECT_NAME} PRIVATE VITAPLEX_COMPANION=1)
     if(APPLE)
         target_link_libraries(${PROJECT_NAME} "-framework CoreWLAN")
     elseif(WIN32)

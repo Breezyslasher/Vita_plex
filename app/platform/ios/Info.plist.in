@@ -73,7 +73,7 @@
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>VitaPlex uses Bluetooth to stay connected to nearby game controllers.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>VitaPlex needs local-network access to discover Plex Media Servers on your network.</string>
+	<string>VitaPlex needs local-network access to discover Plex Media Servers on your network, and to show up in the Plex apps' cast list.</string>
 	<key>GCSupportedGameControllers</key>
 	<array>
 		<dict>

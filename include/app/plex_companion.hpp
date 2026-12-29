@@ -15,8 +15,10 @@
  *    (POST to its /:/timeline) and to long-polls; from what VitaPlex last
  *    handed the OS media session (nowplaying::lastInfo).
  *
- * Desktop builds (Linux, Windows, macOS) for now: VITAPLEX_COMPANION. Other
- * platforms get the empty versions below.
+ * Every platform (VITAPLEX_COMPANION, set by CMakeLists.txt). Android holds a
+ * Wi-Fi multicast lock while it runs. iOS / tvOS hear the discovery messages
+ * only with Apple's multicast entitlement, which sideloaded builds lack: there
+ * the apps may not list it.
  */
 
 #pragma once

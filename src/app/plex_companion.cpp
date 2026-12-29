@@ -7,6 +7,10 @@
 
 #include "app/plex_companion.hpp"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 #ifdef VITAPLEX_COMPANION
 
 #include "activity/player_activity.hpp"
@@ -19,11 +23,17 @@
 
 #include <borealis.hpp>
 
+#ifdef __ANDROID__
+#include <SDL2/SDL.h>
+#include <jni.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -40,12 +50,18 @@ static const Socket kNoSocket = INVALID_SOCKET;
 static void closeSocket(Socket s) { closesocket(s); }
 #else
 #include <arpa/inet.h>
-#include <ifaddrs.h>
-#include <net/if.h>
 #include <netinet/in.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+// A list of every network interface: the desktops and Apple's systems (Android
+// only has getifaddrs from API 24; the consoles not at all).
+#if defined(__linux__) && !defined(__ANDROID__) || defined(__APPLE__)
+#define COMPANION_IFADDRS 1
+#include <ifaddrs.h>
+#include <net/if.h>
+#endif
 using Socket = int;
 static const Socket kNoSocket = -1;
 static void closeSocket(Socket s) { close(s); }
@@ -56,10 +72,16 @@ namespace companion {
 
 namespace {
 
+in_addr ipOf(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
+    in_addr out{};
+    out.s_addr = htonl(((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)c << 8) | d);
+    return out;
+}
+
 constexpr int kHttpPort = 32500;           // Plex players' port
 constexpr int kGdmPort = 32412;            // the apps' M-SEARCH for players
 constexpr int kGdmHelloPort = 32413;       // HELLO / BYE, heard by servers
-constexpr const char* kGdmGroup = "239.0.0.250";
+const in_addr kGdmGroup = ipOf(239, 0, 0, 250);
 
 std::atomic<bool> g_running{false};
 std::atomic<int> g_httpPort{0};
@@ -88,6 +110,23 @@ bool g_wakeNow = false;
 
 // ---- small helpers ----
 
+// Dotted IPv4, by hand: not every console's libc has inet_ntop / inet_pton.
+std::string ipString(in_addr a) {
+    const uint32_t v = ntohl(a.s_addr);
+    return std::to_string(v >> 24) + "." + std::to_string((v >> 16) & 255) + "." +
+           std::to_string((v >> 8) & 255) + "." + std::to_string(v & 255);
+}
+
+// True once s has something to read, within ms; false on time out. select()
+// rather than SO_RCVTIMEO: the consoles' socket layers all have it.
+bool readable(Socket s, int ms) {
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(s, &set);
+    timeval tv{ms / 1000, (ms % 1000) * 1000};
+    return select((int)s + 1, &set, nullptr, nullptr, &tv) > 0;
+}
+
 std::string xmlEscape(const std::string& s) {
     std::string out;
     out.reserve(s.size());
@@ -111,7 +150,7 @@ std::string urlDecode(const std::string& s) {
             out += ' ';
         } else if (s[i] == '%' && i + 2 < s.size() && std::isxdigit((unsigned char)s[i + 1]) &&
                    std::isxdigit((unsigned char)s[i + 2])) {
-            out += (char)std::stoi(s.substr(i + 1, 2), nullptr, 16);
+            out += (char)std::strtol(s.substr(i + 1, 2).c_str(), nullptr, 16);
             i += 2;
         } else {
             out += s[i];
@@ -139,20 +178,39 @@ std::string lower(std::string s) {
 }
 
 int toInt(const std::string& s, int fallback = 0) {
-    try {
-        return s.empty() ? fallback : std::stoi(s);
-    } catch (...) {
-        return fallback;
-    }
+    if (s.empty()) return fallback;
+    char* end = nullptr;
+    const long v = std::strtol(s.c_str(), &end, 10);
+    return end == s.c_str() ? fallback : (int)v;
 }
 
+// The name in the Plex apps' cast list: the computer's name on a desktop, the
+// device elsewhere ("VitaPlex (PS Vita)").
 std::string playerName() {
+#if defined(_WIN32) || defined(COMPANION_IFADDRS) && !defined(__vita__)
     char host[256] = {0};
-    if (gethostname(host, sizeof(host) - 1) != 0 || !host[0]) return "VitaPlex";
-    return std::string("VitaPlex (") + host + ")";
+    if (gethostname(host, sizeof(host) - 1) == 0 && host[0]) {
+        std::string h = host;
+        if (h.size() > 6 && h.compare(h.size() - 6, 6, ".local") == 0) h.resize(h.size() - 6);
+        return "VitaPlex (" + h + ")";
+    }
+#endif
+    const char* dev = platform::getVideoConstraints().plexDevice;
+    return std::string("VitaPlex (") + (dev && *dev ? dev : "player") + ")";
 }
 
-std::string deviceClass() { return "pc"; }
+// Plex's device classes: what the apps draw for it.
+std::string deviceClass() {
+#if defined(__PS4__)
+    return "stb";
+#elif defined(__APPLE__) && TARGET_OS_TV
+    return "stb";
+#elif defined(__ANDROID__) || defined(__APPLE__) && TARGET_OS_IPHONE || defined(__vita__) || defined(__SWITCH__)
+    return "phone";
+#else
+    return "pc";
+#endif
+}
 
 // The server VitaPlex is connected to, for the timeline's address fields.
 struct ServerParts {
@@ -424,7 +482,7 @@ void sendAll(Socket s, const std::string& data) {
     while (sent < data.size()) {
 #ifdef _WIN32
         const int n = send(s, data.data() + sent, (int)(data.size() - sent), 0);
-#elif defined(MSG_NOSIGNAL)
+#elif defined(MSG_NOSIGNAL) && !defined(__PS4__)   // PS4: SIGPIPE ignored (platform_ps4)
         const ssize_t n = send(s, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
 #else   // macOS: SO_NOSIGPIPE on the socket instead (serveConnection)
         const ssize_t n = send(s, data.data() + sent, data.size() - sent, 0);
@@ -594,20 +652,14 @@ void handle(Socket s, const Request& req) {
 }
 
 void serveConnection(Socket s, std::string peer) {
-#ifdef _WIN32
-    DWORD tv = 5000;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
-#else
-    timeval tv{5, 0};
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-#ifdef SO_NOSIGPIPE
+#if defined(SO_NOSIGPIPE) && !defined(_WIN32)
     const int one = 1;
     setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-#endif
 #endif
     std::string data;
     char buf[4096];
     while (data.find("\r\n\r\n") == std::string::npos && data.size() < 32 * 1024) {
+        if (!readable(s, 5000)) break;   // a client that went quiet
         const int n = (int)recv(s, buf, sizeof(buf), 0);
         if (n <= 0) break;
         data.append(buf, (size_t)n);
@@ -642,6 +694,7 @@ void serveConnection(Socket s, std::string peer) {
 
 void httpLoop() {
     while (g_running) {
+        if (!readable(g_httpSock, 1000)) continue;   // a second at a time, to see stop()
         sockaddr_in from{};
 #ifdef _WIN32
         int len = sizeof(from);
@@ -654,10 +707,8 @@ void httpLoop() {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             continue;
         }
-        char ip[INET_ADDRSTRLEN] = {0};
-        inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
         // A poll may wait 30 s: each connection on a thread of its own.
-        std::thread(serveConnection, c, std::string(ip)).detach();
+        std::thread(serveConnection, c, ipString(from.sin_addr)).detach();
     }
 }
 
@@ -680,11 +731,11 @@ std::string gdmData() {
     return d;
 }
 
-void gdmSend(const std::string& message, const char* host, int port) {
+void gdmSend(const std::string& message, in_addr host, int port) {
     sockaddr_in to{};
     to.sin_family = AF_INET;
     to.sin_port = htons((uint16_t)port);
-    inet_pton(AF_INET, host, &to.sin_addr);
+    to.sin_addr = host;
     sendto(g_gdmSock, message.data(), (int)message.size(), 0, (sockaddr*)&to, sizeof(to));
 }
 
@@ -704,7 +755,7 @@ std::vector<in_addr> localAddresses() {
         }
         freeaddrinfo(res);
     }
-#else
+#elif defined(COMPANION_IFADDRS)
     ifaddrs* list = nullptr;
     if (getifaddrs(&list) == 0) {
         for (ifaddrs* i = list; i; i = i->ifa_next) {
@@ -715,6 +766,27 @@ std::vector<in_addr> localAddresses() {
         freeifaddrs(list);
     }
 #endif
+    if (out.empty()) {
+        // No interface list (Android, the consoles): the address the default
+        // route leaves from, the local end of a UDP "connection" (nothing sent).
+        const Socket u = socket(AF_INET, SOCK_DGRAM, 0);
+        if (u != kNoSocket) {
+            sockaddr_in to{};
+            to.sin_family = AF_INET;
+            to.sin_port = htons(53);
+            to.sin_addr = ipOf(8, 8, 8, 8);
+            sockaddr_in local{};
+#ifdef _WIN32
+            int len = sizeof(local);
+#else
+            socklen_t len = sizeof(local);
+#endif
+            if (connect(u, (sockaddr*)&to, sizeof(to)) == 0 &&
+                getsockname(u, (sockaddr*)&local, &len) == 0 && local.sin_addr.s_addr != 0)
+                out.push_back(local.sin_addr);
+            closeSocket(u);
+        }
+    }
     return out;
 }
 
@@ -726,7 +798,9 @@ void gdmHello(const std::string& kind = "HELLO") {
         return;
     }
     for (const in_addr& ip : addrs) {
+#ifdef IP_MULTICAST_IF
         setsockopt(g_gdmSock, IPPROTO_IP, IP_MULTICAST_IF, (const char*)&ip, sizeof(ip));
+#endif
         gdmSend(message, kGdmGroup, kGdmHelloPort);
     }
 }
@@ -742,15 +816,15 @@ void gdmLoop() {
 #else
         socklen_t len = sizeof(from);
 #endif
-        const int n = (int)recvfrom(g_gdmSock, buf, sizeof(buf) - 1, 0, (sockaddr*)&from, &len);
+        const int n = readable(g_gdmSock, 1000)
+                          ? (int)recvfrom(g_gdmSock, buf, sizeof(buf) - 1, 0, (sockaddr*)&from, &len)
+                          : 0;
         if (n > 0) {
             buf[n] = 0;
             if (std::strstr(buf, "M-SEARCH * HTTP/1.")) {
                 const std::string reply = "HTTP/1.0 200 OK\r\n" + gdmData();
                 sendto(g_gdmSock, reply.data(), (int)reply.size(), 0, (sockaddr*)&from, len);
-                char ip[INET_ADDRSTRLEN] = {0};
-                inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
-                brls::Logger::debug("Companion: GDM search from {}, answered", ip);
+                brls::Logger::debug("Companion: GDM search from {}, answered", ipString(from.sin_addr));
             }
         }
         // Again every 5 minutes: a server started since hears of us too.
@@ -759,6 +833,26 @@ void gdmLoop() {
             lastHello = std::chrono::steady_clock::now();
         }
     }
+}
+
+// Android drops multicast on Wi-Fi unless an app holds a multicast lock
+// (NetworkMonitor.setMulticast); nothing to do elsewhere.
+void platformMulticast(bool on) {
+#ifdef __ANDROID__
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+    if (!env) return;
+    jclass cls = env->FindClass("org/VitaPlex/app/NetworkMonitor");
+    if (!cls) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
+    jmethodID mid = env->GetStaticMethodID(cls, "setMulticast", "(Z)V");
+    if (mid) env->CallStaticVoidMethod(cls, mid, (jboolean)on);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(cls);
+#else
+    (void)on;
+#endif
 }
 
 bool openSockets() {
@@ -807,8 +901,9 @@ bool openSockets() {
             brls::Logger::warning("Companion: GDM port {} taken; the apps may not find VitaPlex "
                                   "(another Plex player on this computer?)", kGdmPort);
         }
+#ifdef IP_ADD_MEMBERSHIP
         ip_mreq mreq{};
-        inet_pton(AF_INET, kGdmGroup, &mreq.imr_multiaddr);
+        mreq.imr_multiaddr = kGdmGroup;
         int joined = 0;
         for (const in_addr& ip : localAddresses()) {
             mreq.imr_interface = ip;
@@ -817,16 +912,16 @@ bool openSockets() {
         }
         if (!joined) {
             mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-            setsockopt(g_gdmSock, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char*)&mreq, sizeof(mreq));
+            if (setsockopt(g_gdmSock, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char*)&mreq, sizeof(mreq)) != 0)
+                brls::Logger::warning("Companion: could not join the discovery group; the Plex apps "
+                                      "may not find VitaPlex");
         }
+#else
+        brls::Logger::warning("Companion: no multicast here; the Plex apps may not find VitaPlex");
+#endif
+#ifdef IP_MULTICAST_TTL
         const unsigned char ttl = 4;
         setsockopt(g_gdmSock, IPPROTO_IP, IP_MULTICAST_TTL, (const char*)&ttl, sizeof(ttl));
-#ifdef _WIN32
-        DWORD tv = 1000;
-        setsockopt(g_gdmSock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
-#else
-        timeval tv{1, 0};
-        setsockopt(g_gdmSock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 #endif
     }
     return true;
@@ -836,7 +931,11 @@ bool openSockets() {
 
 void start() {
     if (g_running) return;
-    if (!openSockets()) return;
+    platformMulticast(true);
+    if (!openSockets()) {
+        platformMulticast(false);
+        return;
+    }
     g_running = true;
     g_httpThread = std::thread(httpLoop);
     if (g_gdmSock != kNoSocket) g_gdmThread = std::thread(gdmLoop);
@@ -852,21 +951,18 @@ void stop() {
     g_running = false;
     wakeTimeline();
     g_timelineCv.notify_all();
-    // Closing the sockets ends accept() and recvfrom().
-#ifdef _WIN32
+    // The loops look at g_running at least once a second (select); the
+    // sockets are closed once they have ended.
+    if (g_httpThread.joinable()) g_httpThread.join();
+    if (g_gdmThread.joinable()) g_gdmThread.join();
+    if (g_timelineThread.joinable()) g_timelineThread.join();
     closeSocket(g_httpSock);
-#else
-    shutdown(g_httpSock, SHUT_RDWR);
-    closeSocket(g_httpSock);
-#endif
     g_httpSock = kNoSocket;
     if (g_gdmSock != kNoSocket) {
         closeSocket(g_gdmSock);
         g_gdmSock = kNoSocket;
     }
-    if (g_httpThread.joinable()) g_httpThread.join();
-    if (g_gdmThread.joinable()) g_gdmThread.join();
-    if (g_timelineThread.joinable()) g_timelineThread.join();
+    platformMulticast(false);
     {
         std::lock_guard<std::mutex> lock(g_subMutex);
         g_subs.clear();

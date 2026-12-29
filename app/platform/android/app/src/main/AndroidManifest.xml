@@ -60,6 +60,9 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Casting from the Plex apps: Wi-Fi drops the discovery messages (multicast)
+         unless VitaPlex holds a multicast lock (NetworkMonitor.setMulticast). -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <!-- Post the music media-session notification (runtime grant on Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
