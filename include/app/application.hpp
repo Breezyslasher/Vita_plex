@@ -132,6 +132,9 @@ struct AppSettings {
                                           // per-library ids are "lib:<sectionKey>".
     std::string hiddenSidebarItems;       // Comma-separated built-in sidebar ids hidden via the editor
                                           // (search,livetv,downloads,library,music). Libraries use hiddenLibraries.
+    std::string userLayouts;              // The three above for each Plex Home user but the current
+                                          // one, by user uuid (Application::switchUserLayout); the
+                                          // fields above are always the current user's.
     std::string librarySortPrefs;         // Per-section sort, encoded "key=param|label;key2=..."
     bool localServerMode = false;         // Connected directly to a server address with no Plex
                                           // account (server allows this client without auth).
@@ -390,6 +393,10 @@ public:
     // owner, or the master token is missing, onComplete is invoked
     // immediately with no UI shown — caller proceeds normally.
     void showHomeUserPicker(std::function<void()> onComplete);
+    // A Plex Home user switch: the sidebar order and hidden libraries and
+    // sidebar items in use are kept for fromUuid, and toUuid's (or the
+    // default, the first time) put in their place.
+    void switchUserLayout(const std::string& fromUuid, const std::string& toUuid);
 
     // User info
     const std::string& getUsername() const { return m_username; }
