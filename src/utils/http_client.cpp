@@ -12,7 +12,9 @@
 #include <cstring>
 #include <cstdio>
 #include <cctype>
+#include <chrono>
 #include <mutex>
+#include <thread>
 #include <set>
 
 namespace vitaplex {
@@ -453,6 +455,21 @@ HttpResponse HttpClient::request(const HttpRequest& req) {
                         freshLookup ? " (looking the name up again)" : "");
     CURLcode res = curl_easy_perform(curl);
     noteDnsOutcome(hostKey, res);
+
+    // A TLS handshake that failed: once more, a moment later, without
+    // resuming a shared TLS session. Nothing was sent, so this is safe for any
+    // method. An Android log had "SSL connect error" ~50 ms into requests made
+    // a dozen at a time (library pages loading as the sidebar was crossed),
+    // the same server answering the requests around them.
+    if (res == CURLE_SSL_CONNECT_ERROR && response.body.empty()) {
+        brls::Logger::warning("HTTP: TLS handshake failed for {}; once more",
+                              redactTokensInUrl(req.url));
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        curl_easy_setopt(curl, CURLOPT_SSL_SESSIONID_CACHE, 0L);
+        res = curl_easy_perform(curl);
+        curl_easy_setopt(curl, CURLOPT_SSL_SESSIONID_CACHE, 1L);
+        noteDnsOutcome(hostKey, res);
+    }
 
     // Cleanup headers
     if (headerList) {
