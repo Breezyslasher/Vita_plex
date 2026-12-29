@@ -3256,6 +3256,8 @@ void PlayerActivity::publishVideoNowPlaying() {
     info.positionMs = m_transcodeBaseOffsetMs + (long long)(p.getPosition() * 1000.0);
     info.durationMs = (long long)knownDurationMs();
     info.hasNext    = !m_grandparentRatingKey.empty();  // episodes can skip ahead
+    info.ratingKey  = m_liveSessionUuid.empty() ? m_mediaKey : std::string();
+    info.music      = false;
     info.hasPrev    = false;
     nowplaying::update(info);
     m_lastVideoOsPlaying = m_isPlaying;

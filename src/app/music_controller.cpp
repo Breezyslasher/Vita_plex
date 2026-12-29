@@ -354,6 +354,10 @@ void MusicController::publishNowPlaying(int playingOverride, long long positionO
     MpvPlayer& p = MpvPlayer::getInstance();
     nowplaying::Info info;
     info.mediaId = "track/" + t->ratingKey;   // what media resumption replays
+    info.ratingKey = t->ratingKey;
+    info.music = true;
+    info.playQueueId = q.getPlayQueueID();
+    info.playQueueItemId = t->playQueueItemID;
     info.title = t->title;
     info.artist = t->artist;
     info.album = t->album;

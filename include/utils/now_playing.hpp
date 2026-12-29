@@ -48,6 +48,13 @@ struct Info {
     float userRating = -1.0f;
     bool showRepeat = false;   // expose the repeat control (music only, not video)
     bool showShuffle = false;  // expose the shuffle control (music only, not video)
+    // For players that report to Plex (the Plex Companion player): the item's
+    // ratingKey on the server ("" for a stream that is not one, Live TV),
+    // whether it is music, and the server play queue it plays from (0 none).
+    std::string ratingKey;
+    bool music = false;
+    int playQueueId = 0;
+    int playQueueItemId = 0;
 };
 
 // Transport commands the OS controls can send back to us. CycleRepeat /
@@ -83,6 +90,10 @@ void setQueue(const std::vector<QueueEntry>& items, int64_t activeId);
 
 // Tear the session + notification down (playback stopped / queue emptied).
 void clear();
+
+// The last Info update() was given, into out; false once clear() has been
+// called since (nothing playing). Thread-safe.
+bool lastInfo(Info& out);
 
 // Register the handler that receives transport commands from the OS controls.
 // onTransport handles the discrete buttons; onSeekMs carries an absolute seek

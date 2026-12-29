@@ -144,6 +144,7 @@ struct AppSettings {
     // In-app updates: check GitHub on startup, and the release the user
     // said "Later" to (startup checks stop offering it; manual re-offers).
     bool autoCheckUpdates = true;
+    bool plexCompanion = true;            // Cast from the Plex apps (app/plex_companion.hpp)
     std::string skippedUpdateVersion;
 
     bool lastHadLiveTV = false;           // Server had a Live TV DVR last session. The sidebar is

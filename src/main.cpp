@@ -42,6 +42,7 @@
 #include "app/hint_icons.hpp"
 #include "utils/http_client.hpp"
 #include "platform/platform.hpp"
+#include "app/plex_companion.hpp"
 
 // Chinese / Japanese / Korean characters in the menus (song, album and film
 // titles). borealis draws them on Switch from the console's own fonts; on
@@ -223,6 +224,9 @@ extern "C" int VitaPlexMainEntry(int argc, char* argv[]) {
     vitaplex::bgaudio::setQuickMenuControls(app.getSettings().vitaQuickMenuControls);
     vitaplex::bgaudio::setPs4ShellMusic(app.getSettings().ps4ShellMusic);
     vitaplex::bgaudio::setPs4ShellGroup(app.getSettings().ps4ShellGroup);
+
+    // Casting from the Plex apps (desktop builds; no-op elsewhere).
+    if (app.getSettings().plexCompanion) vitaplex::companion::start();
 
     // Run application (blocking)
     app.run();

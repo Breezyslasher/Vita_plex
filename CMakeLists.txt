@@ -509,6 +509,7 @@ set(APP_SOURCES
     src/utils/update_verify.cpp
     src/utils/now_playing.cpp
     src/utils/pip.cpp
+    src/app/plex_companion.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -1217,6 +1218,8 @@ elseif(PLATFORM_IOS OR PLATFORM_TVOS)
 elseif(PLATFORM_DESKTOP)
     find_package(Threads REQUIRED)
     target_link_libraries(${PROJECT_NAME} Threads::Threads)
+    # Casting from the Plex apps (src/app/plex_companion.cpp).
+    target_compile_definitions(${PROJECT_NAME} PRIVATE VITAPLEX_COMPANION=1)
     if(APPLE)
         target_link_libraries(${PROJECT_NAME} "-framework CoreWLAN")
     elseif(WIN32)

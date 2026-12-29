@@ -35,6 +35,7 @@
 #include "utils/async.hpp"
 #include "utils/image_loader.hpp"
 #include "view/home_user_picker.hpp"
+#include "app/plex_companion.hpp"
 
 namespace vitaplex {
 
@@ -273,6 +274,8 @@ std::string Application::pickStartupServerUrl() {
 }
 
 void Application::shutdown() {
+    // The Plex apps told the player is going (GDM BYE).
+    companion::stop();
     // PS4: a music queue playing goes on in the shell's player, first, while
     // the player still has it. No-op elsewhere.
     bgaudio::handOverOnExit();
@@ -760,6 +763,7 @@ bool Application::loadSettings() {
     m_settings.localServerMode = extractBool("localServerMode", false);
     m_settings.lastHadLiveTV = extractBool("lastHadLiveTV", false);
     m_settings.autoCheckUpdates = extractBool("autoCheckUpdates", true);
+    m_settings.plexCompanion = extractBool("plexCompanion", true);
     m_settings.skippedUpdateVersion = extractString("skippedUpdateVersion");
 
     // Content display settings
@@ -1005,6 +1009,7 @@ bool Application::saveSettings() {
     json += "  \"localServerMode\": " + b(m_settings.localServerMode) + ",\n";
     json += "  \"lastHadLiveTV\": " + b(m_settings.lastHadLiveTV) + ",\n";
     json += "  \"autoCheckUpdates\": " + b(m_settings.autoCheckUpdates) + ",\n";
+    json += "  \"plexCompanion\": " + b(m_settings.plexCompanion) + ",\n";
     json += "  \"skippedUpdateVersion\": \"" + esc(m_settings.skippedUpdateVersion) + "\",\n";
     json += "  \"showCollections\": " + b(m_settings.showCollections) + ",\n";
     json += "  \"showPlaylists\": " + b(m_settings.showPlaylists) + ",\n";

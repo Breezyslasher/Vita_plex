@@ -29,6 +29,7 @@
 #include "app/music_controller.hpp"
 #include "platform/platform.hpp"
 #include "platform/paths.hpp"
+#include "app/plex_companion.hpp"
 #include <set>
 #include <chrono>
 #include <fstream>
@@ -1347,6 +1348,27 @@ brls::Box* SettingsTab::createNetworkSection() {
             Application::getInstance().saveSettings();
         });
     box->addView(autoUpdateToggle);
+#endif
+
+#ifdef VITAPLEX_COMPANION
+    // The Plex apps' cast button (app/plex_companion.hpp).
+    auto* castToggle = new brls::BooleanCell();
+    castToggle->init("Cast from Plex Apps", settings.plexCompanion, [](bool value) {
+        AppSettings& s = Application::getInstance().getSettings();
+        s.plexCompanion = value;
+        Application::getInstance().saveSettings();
+        if (value) companion::start();
+        else companion::stop();
+    });
+    box->addView(castToggle);
+    auto* castInfo = new brls::Label();
+    castInfo->setText("VitaPlex shows up as a player in the Plex app's cast list (and Plex Web's) "
+                      "on this network, and plays what is sent to it there, with its controls. "
+                      "Needs the Plex server on the same network.");
+    castInfo->setFontSize(14);
+    castInfo->setMarginLeft(16);
+    castInfo->setMarginTop(8);
+    box->addView(castInfo);
 #endif
 
     // Network diagnostic — opens a dialog showing WiFi info, internet

@@ -114,7 +114,7 @@ void dispatchSetRating(bool liked) {
 
 #ifdef __ANDROID__
 
-void update(const Info& info) {
+static void platformUpdate(const Info& info) {
     JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();
     if (!env) return;
 
@@ -233,7 +233,7 @@ void setQueue(const std::vector<QueueEntry>& items, int64_t activeId) {
     env->DeleteLocalRef(cls);
 }
 
-void clear() {
+static void platformClear() {
     JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();
     if (!env) return;
 
@@ -257,8 +257,8 @@ namespace detail {
 void mprisUpdate(const Info& info);
 void mprisClear();
 }
-void update(const Info& info) { detail::mprisUpdate(info); }
-void clear() { detail::mprisClear(); }
+static void platformUpdate(const Info& info) { detail::mprisUpdate(info); }
+static void platformClear() { detail::mprisClear(); }
 void setQueue(const std::vector<QueueEntry>&, int64_t) {}
 
 #elif defined(VITAPLEX_SMTC)  // ---- Windows desktop: System Media Transport Controls ----
@@ -268,18 +268,18 @@ namespace detail {
 void smtcUpdate(const Info& info);
 void smtcClear();
 }
-void update(const Info& info) { detail::smtcUpdate(info); }
-void clear() { detail::smtcClear(); }
+static void platformUpdate(const Info& info) { detail::smtcUpdate(info); }
+static void platformClear() { detail::smtcClear(); }
 void setQueue(const std::vector<QueueEntry>&, int64_t) {}
 
 #elif defined(__vita__)  // ---- PS Vita: the quick menu's Music row ----
 
 // background_audio_psv.cpp puts it on the row through VitaPlex's quick menu
 // plugin, and sends the row's presses back through dispatchTransport.
-void update(const Info& info) {
+static void platformUpdate(const Info& info) {
     bgaudio::quickMenuNowPlaying(info.title, info.artist, info.album, info.artUrl, info.playing);
 }
-void clear() { bgaudio::quickMenuNowPlayingCleared(); }
+static void platformClear() { bgaudio::quickMenuNowPlayingCleared(); }
 void setQueue(const std::vector<QueueEntry>&, int64_t) {}
 
 #elif defined(VITAPLEX_APPLE_NOWPLAYING)  // ---- iOS / tvOS: lock screen + audio session ----
@@ -290,17 +290,48 @@ namespace detail {
 void iosUpdate(const Info& info);
 void iosClear();
 }
-void update(const Info& info) { detail::iosUpdate(info); }
-void clear() { detail::iosClear(); }
+static void platformUpdate(const Info& info) { detail::iosUpdate(info); }
+static void platformClear() { detail::iosClear(); }
 void setQueue(const std::vector<QueueEntry>&, int64_t) {}
 
 #else  // ---- other platforms: no OS media session ----
 
-void update(const Info&) {}
-void clear() {}
+static void platformUpdate(const Info&) {}
+static void platformClear() {}
 void setQueue(const std::vector<QueueEntry>&, int64_t) {}
 
 #endif
+
+// What was last handed to the OS, for anything else that reports playback
+// (the Plex Companion player, utils/plex_companion.hpp, reads it).
+namespace {
+std::mutex g_lastMutex;
+Info g_lastInfo;
+bool g_lastActive = false;
+}  // namespace
+
+void update(const Info& info) {
+    {
+        std::lock_guard<std::mutex> lock(g_lastMutex);
+        g_lastInfo = info;
+        g_lastActive = true;
+    }
+    platformUpdate(info);
+}
+
+void clear() {
+    {
+        std::lock_guard<std::mutex> lock(g_lastMutex);
+        g_lastActive = false;
+    }
+    platformClear();
+}
+
+bool lastInfo(Info& out) {
+    std::lock_guard<std::mutex> lock(g_lastMutex);
+    out = g_lastInfo;
+    return g_lastActive;
+}
 
 } // namespace nowplaying
 } // namespace vitaplex
